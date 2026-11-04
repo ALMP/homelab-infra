@@ -1,0 +1,37 @@
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: n8n
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      TZ: Europe/Warsaw
+      GENERIC_TIMEZONE: Europe/Warsaw
+      N8N_ENCRYPTION_KEY: beb2f959031c1230ca76043afa0e9c7a6544de35ee6b62e8114ba3b6621ae0e9
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+    volumes:
+      - n8n_data:/home/node/.n8n
+    mem_limit: 1024m
+    logging:
+      driver: local
+
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    container_name: uptime-kuma
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - uptime_kuma_data:/app/data
+    mem_limit: 256m
+    logging:
+      driver: local
+
+volumes:
+  n8n_data:
+    name: homelab_n8n_data
+  uptime_kuma_data:
+    name: homelab_uptime_kuma_data
