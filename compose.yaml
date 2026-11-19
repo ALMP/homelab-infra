@@ -48,7 +48,22 @@ services:
       start_period: 10s
     logging:
       driver: local
-
+  ai-api:
+    build:
+      context: ./apps/ai-api
+    container_name: ai-api
+    restart: unless-stopped
+    environment:
+      APP_NAME: AI Lab API
+      APP_VERSION: 0.1.0
+      DATABASE_URL: postgresql+psycopg://ai_lab:${POSTGRES_PASSWORD}@postgres:5432/ai_lab
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging:
+      driver: local
 volumes:
   n8n_data:
     name: homelab_n8n_data
