@@ -4,12 +4,61 @@ from sqlalchemy.orm import Session
 
 from app.db.models import AIRequest
 from app.db.session import get_db
-from app.schemas.ai_request import AIRequestCreate, AIRequestRead
+from app.schemas.ai_request import (
+    AIRequestCreate,
+    AIRequestRead,
+    AIRequestRun,
+    AIRequestRunResult,
+)
+from app.services.openrouter import (
+    OpenRouterConfigError,
+    OpenRouterProviderError,
+    OpenRouterTimeoutError,
+    create_completion,
+)
 
 router = APIRouter(
     prefix="/ai-requests",
     tags=["AI Requests"],
 )
+
+
+@router.post(
+    "/run",
+    response_model=AIRequestRunResult,
+    status_code=status.HTTP_201_CREATED,
+)
+async def run_ai_request(
+    request: AIRequestRun,
+    db: Session = Depends(get_db),
+) -> AIRequest:
+    try:
+        result = await create_completion(
+            prompt=request.prompt,
+            model=request.model,
+            temperature=request.temperature,
+            max_tokens=request.max_tokens,
+        )
+    except OpenRouterConfigError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except OpenRouterTimeoutError as exc:
+        raise HTTPException(status.HTTP_504_GATEWAY_TIMEOUT, detail=str(exc)) from exc
+    except OpenRouterProviderError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+    db_request = AIRequest(
+        prompt=request.prompt,
+        answer=result.answer,
+        model=result.model,
+        cost=result.cost,
+        total_tokens=result.total_tokens,
+    )
+
+    db.add(db_request)
+    db.commit()
+    db.refresh(db_request)
+
+    return db_request
 
 
 @router.post(

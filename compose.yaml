@@ -57,6 +57,7 @@ services:
       APP_NAME: AI Lab API
       APP_VERSION: 0.1.0
       DATABASE_URL: postgresql+psycopg://ai_lab:${POSTGRES_PASSWORD}@postgres:5432/ai_lab
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
