@@ -6,6 +6,11 @@ class Settings(BaseSettings):
     app_version: str = "0.1.0"
     database_url: str
 
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    default_ai_model: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
+    openrouter_timeout_seconds: float = 60.0
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
