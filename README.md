@@ -16,6 +16,19 @@ Personal self-hosted environment for AI experiments, automation, and developer i
 - Docker Engine
 - Docker Compose
 
+## PostgreSQL backups
+
+```bash
+scripts/backup-postgres.sh                       # dump to backups/, keeps the last 14
+scripts/restore-postgres.sh backups/<file>.dump  # restore (asks for confirmation)
+```
+
+Daily backup via cron (`crontab -e`):
+
+```cron
+0 3 * * * /opt/homelab/scripts/backup-postgres.sh >> /opt/homelab/backups/backup.log 2>&1
+```
+
 ## Project structure
 
 ```text
