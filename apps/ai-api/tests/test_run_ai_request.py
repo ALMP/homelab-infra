@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from app.core.config import settings
-from app.services import openrouter
+from app.services import openrouter, rate_limit
 
 RUN_URL = "/api/v1/ai-requests/run"
 
@@ -12,6 +12,7 @@ RUN_URL = "/api/v1/ai-requests/run"
 @pytest.fixture
 def mock_openrouter(monkeypatch):
     monkeypatch.setattr(settings, "openrouter_api_key", "test-key")
+    monkeypatch.setattr(settings, "openrouter_retry_backoff_seconds", 0)
     captured = {}
 
     def install(handler):
@@ -89,6 +90,62 @@ def test_run_without_usage_stores_none(client, mock_openrouter):
     assert data["model"] == "custom/model"
     assert data["cost"] is None
     assert data["total_tokens"] is None
+
+
+def test_run_retries_temporary_errors(client, mock_openrouter):
+    install, _ = mock_openrouter
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        if len(calls) < 3:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    install(handler)
+
+    assert client.post(RUN_URL, json={"prompt": "Hi"}).status_code == 201
+    assert len(calls) == 3
+
+
+def test_run_gives_up_after_max_retries(client, mock_openrouter):
+    install, _ = mock_openrouter
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(429)
+
+    install(handler)
+
+    assert client.post(RUN_URL, json={"prompt": "Hi"}).status_code == 502
+    assert len(calls) == settings.openrouter_max_retries + 1
+
+
+def test_run_does_not_retry_client_errors(client, mock_openrouter):
+    install, _ = mock_openrouter
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(401)
+
+    install(handler)
+
+    assert client.post(RUN_URL, json={"prompt": "Hi"}).status_code == 502
+    assert len(calls) == 1
+
+
+def test_run_rate_limited_returns_429(client, mock_openrouter, monkeypatch):
+    install, _ = mock_openrouter
+    install(lambda request: httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}))
+    monkeypatch.setattr(rate_limit.completion_limiter, "limit", 1)
+
+    assert client.post(RUN_URL, json={"prompt": "Hi"}).status_code == 201
+    response = client.post(RUN_URL, json={"prompt": "Hi"})
+
+    assert response.status_code == 429
+    assert int(response.headers["retry-after"]) >= 1
 
 
 def test_run_provider_error_returns_502_and_saves_nothing(client, mock_openrouter):

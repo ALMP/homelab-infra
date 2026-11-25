@@ -7,6 +7,13 @@ from sqlalchemy.pool import StaticPool
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
+from app.services import rate_limit
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limiter(monkeypatch):
+    monkeypatch.setattr(rate_limit.completion_limiter, "limit", 10)
+    rate_limit.completion_limiter._hits.clear()
 
 
 @pytest.fixture

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import math
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from typing import Any
@@ -15,6 +16,7 @@ from app.services.openrouter import (
     OpenRouterTimeoutError,
     create_completion,
 )
+from app.services.rate_limit import completion_limiter
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +30,7 @@ POLL_TIMEOUT_SECONDS = 30
 START_TEXT = "Online. Send me a message and I will pass it to the model."
 ERROR_TEXT = "Sorry, the model request failed. Try again later."
 TIMEOUT_TEXT = "The model took too long to respond."
+RATE_LIMIT_TEXT = "Too many requests. Try again in {seconds} s."
 
 SendFunc = Callable[[int, str], Awaitable[None]]
 TypingFunc = Callable[[int], Awaitable[None]]
@@ -96,6 +99,11 @@ async def handle_update(
 
     if text.strip() == "/start":
         await send(chat_id, START_TEXT)
+        return
+
+    wait = completion_limiter.check("telegram")
+    if wait > 0:
+        await send(chat_id, RATE_LIMIT_TEXT.format(seconds=math.ceil(wait)))
         return
 
     try:

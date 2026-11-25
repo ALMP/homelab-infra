@@ -10,6 +10,11 @@ class Settings(BaseSettings):
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     default_ai_model: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
     openrouter_timeout_seconds: float = 60.0
+    openrouter_max_retries: int = 2
+    openrouter_retry_backoff_seconds: float = 1.0
+
+    # Requests per minute; 0 disables the limit
+    rate_limit_per_minute: int = 10
 
     # TODO: fetch the user's location dynamically instead of a fixed setting.
     user_location: str = "Kraków, Poland"
