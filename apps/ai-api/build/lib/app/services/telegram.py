@@ -1,0 +1,133 @@
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import httpx
+
+from app.core.config import settings
+from app.db.models import AIRequest
+from app.db.session import SessionLocal
+from app.services.openrouter import (
+    OpenRouterConfigError,
+    OpenRouterError,
+    OpenRouterTimeoutError,
+    create_completion,
+)
+
+logger = logging.getLogger(__name__)
+
+# httpx logs full request URLs at INFO level, which would leak the bot token
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+TELEGRAM_API = "https://api.telegram.org"
+MAX_MESSAGE_LENGTH = 4096
+POLL_TIMEOUT_SECONDS = 30
+
+START_TEXT = "Online. Send me a message and I will pass it to the model."
+ERROR_TEXT = "Sorry, the model request failed. Try again later."
+TIMEOUT_TEXT = "The model took too long to respond."
+
+SendFunc = Callable[[int, str], Awaitable[None]]
+
+
+def save_request(prompt: str, answer: str, model: str, cost, total_tokens) -> None:
+    with SessionLocal() as db:
+        db.add(
+            AIRequest(
+                prompt=prompt,
+                answer=answer,
+                model=model,
+                cost=cost,
+                total_tokens=total_tokens,
+            )
+        )
+        db.commit()
+
+
+async def handle_update(
+    update: dict[str, Any],
+    send: SendFunc,
+    allowed_user_id: int,
+) -> None:
+    message = update.get("message")
+    if not isinstance(message, dict):
+        return
+
+    sender = message.get("from") or {}
+    chat = message.get("chat") or {}
+    text = message.get("text")
+    chat_id = chat.get("id")
+
+    if sender.get("id") != allowed_user_id:
+        logger.warning("Ignored Telegram message from unauthorized user id=%s", sender.get("id"))
+        return
+
+    if not isinstance(text, str) or not text.strip() or not isinstance(chat_id, int):
+        return
+
+    if text.strip() == "/start":
+        await send(chat_id, START_TEXT)
+        return
+
+    try:
+        result = await create_completion(prompt=text)
+    except OpenRouterTimeoutError:
+        await send(chat_id, TIMEOUT_TEXT)
+        return
+    except OpenRouterConfigError:
+        logger.error("OpenRouter is not configured")
+        await send(chat_id, ERROR_TEXT)
+        return
+    except OpenRouterError:
+        await send(chat_id, ERROR_TEXT)
+        return
+
+    await asyncio.to_thread(
+        save_request, text, result.answer, result.model, result.cost, result.total_tokens
+    )
+    await send(chat_id, result.answer or "(empty answer)")
+
+
+async def poll_forever() -> None:
+    token = settings.telegram_bot_token
+    allowed_user_id = settings.telegram_allowed_user_id
+    base_url = f"{TELEGRAM_API}/bot{token}"
+    offset: int | None = None
+    backoff = 1.0
+
+    async with httpx.AsyncClient(timeout=POLL_TIMEOUT_SECONDS + 10) as client:
+
+        async def send(chat_id: int, text: str) -> None:
+            await client.post(
+                f"{base_url}/sendMessage",
+                json={"chat_id": chat_id, "text": text[:MAX_MESSAGE_LENGTH]},
+            )
+
+        logger.info("Telegram polling started")
+        while True:
+            try:
+                params: dict[str, Any] = {"timeout": POLL_TIMEOUT_SECONDS}
+                if offset is not None:
+                    params["offset"] = offset
+                response = await client.get(f"{base_url}/getUpdates", params=params)
+                response.raise_for_status()
+                updates = response.json().get("result", [])
+                backoff = 1.0
+            except Exception as exc:  # noqa: BLE001
+                # exception text can contain the URL with the token, so log only the type
+                logger.warning("Telegram polling error: %s", type(exc).__name__)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 60.0)
+                continue
+
+            for update in updates:
+                offset = update["update_id"] + 1
+                try:
+                    await handle_update(update, send, allowed_user_id)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Telegram update handling failed: %s", type(exc).__name__)
+
+
+def telegram_enabled() -> bool:
+    return bool(settings.telegram_bot_token) and settings.telegram_allowed_user_id is not None
