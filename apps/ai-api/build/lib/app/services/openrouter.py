@@ -1,0 +1,121 @@
+import logging
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+import httpx
+
+from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+class OpenRouterError(Exception):
+    """Base error for OpenRouter failures."""
+
+
+class OpenRouterConfigError(OpenRouterError):
+    pass
+
+
+class OpenRouterTimeoutError(OpenRouterError):
+    pass
+
+
+class OpenRouterProviderError(OpenRouterError):
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+@dataclass(frozen=True)
+class CompletionResult:
+    answer: str
+    model: str
+    cost: Decimal | None
+    total_tokens: int | None
+
+
+def _parse_cost(usage: dict[str, Any]) -> Decimal | None:
+    raw = usage.get("cost")
+    if raw is None:
+        return None
+    try:
+        return Decimal(str(raw))
+    except InvalidOperation:
+        return None
+
+
+def _parse_tokens(usage: dict[str, Any]) -> int | None:
+    raw = usage.get("total_tokens")
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+
+
+def parse_completion(payload: Any, requested_model: str) -> CompletionResult:
+    try:
+        content = payload["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise OpenRouterProviderError("Unexpected response format from provider") from exc
+
+    if not isinstance(content, str):
+        raise OpenRouterProviderError("Provider returned an empty or non-text answer")
+
+    usage = payload.get("usage")
+    if not isinstance(usage, dict):
+        usage = {}
+
+    model = payload.get("model")
+    return CompletionResult(
+        answer=content,
+        model=model if isinstance(model, str) and model else requested_model,
+        cost=_parse_cost(usage),
+        total_tokens=_parse_tokens(usage),
+    )
+
+
+async def create_completion(
+    prompt: str,
+    model: str | None = None,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+) -> CompletionResult:
+    if not settings.openrouter_api_key:
+        raise OpenRouterConfigError("OpenRouter API key is not configured")
+
+    selected_model = model or settings.default_ai_model
+    body: dict[str, Any] = {
+        "model": selected_model,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    if temperature is not None:
+        body["temperature"] = temperature
+    if max_tokens is not None:
+        body["max_tokens"] = max_tokens
+
+    headers = {"Authorization": f"Bearer {settings.openrouter_api_key}"}
+
+    try:
+        async with httpx.AsyncClient(
+            base_url=settings.openrouter_base_url,
+            timeout=settings.openrouter_timeout_seconds,
+        ) as client:
+            response = await client.post("/chat/completions", json=body, headers=headers)
+    except httpx.TimeoutException as exc:
+        raise OpenRouterTimeoutError("OpenRouter request timed out") from exc
+    except httpx.HTTPError as exc:
+        logger.warning("OpenRouter request failed: %s", type(exc).__name__)
+        raise OpenRouterProviderError("Could not reach OpenRouter") from exc
+
+    if response.status_code >= 400:
+        logger.warning("OpenRouter returned HTTP %s", response.status_code)
+        raise OpenRouterProviderError(
+            f"OpenRouter returned HTTP {response.status_code}",
+            status_code=response.status_code,
+        )
+
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise OpenRouterProviderError("Provider returned invalid JSON") from exc
+
+    return parse_completion(payload, selected_model)
