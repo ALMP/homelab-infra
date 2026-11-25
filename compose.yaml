@@ -58,6 +58,8 @@ services:
       APP_VERSION: 0.1.0
       DATABASE_URL: postgresql+psycopg://ai_lab:${POSTGRES_PASSWORD}@postgres:5432/ai_lab
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      USER_LOCATION: ${USER_LOCATION:-Kraków, Poland}
+      USER_TIMEZONE: ${USER_TIMEZONE:-Europe/Warsaw}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_ALLOWED_USER_ID: ${TELEGRAM_ALLOWED_USER_ID:-}
     ports:

@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -21,6 +23,24 @@ def mock_openrouter(monkeypatch):
         monkeypatch.setattr(openrouter.httpx, "AsyncClient", factory)
 
     return install, captured
+
+
+def test_run_sends_location_context(client, mock_openrouter):
+    install, _ = mock_openrouter
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.read())
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    install(handler)
+    client.post(RUN_URL, json={"prompt": "Hi"})
+
+    system, user = seen["body"]["messages"]
+    assert system["role"] == "system"
+    assert "Kraków, Poland" in system["content"]
+    assert "Europe/Warsaw" in system["content"]
+    assert user == {"role": "user", "content": "Hi"}
 
 
 def test_run_success_saves_result(client, mock_openrouter):

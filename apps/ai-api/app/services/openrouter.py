@@ -1,7 +1,9 @@
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
@@ -73,6 +75,27 @@ def parse_completion(payload: Any, requested_model: str) -> CompletionResult:
     )
 
 
+def build_context_message() -> str | None:
+    parts = []
+    if settings.user_location:
+        parts.append(f"The user is located in {settings.user_location}.")
+    if settings.user_timezone:
+        try:
+            now = datetime.now(ZoneInfo(settings.user_timezone))
+        except ZoneInfoNotFoundError:
+            logger.warning("Unknown timezone configured")
+        else:
+            parts.append(
+                f"Local date and time: {now:%A, %Y-%m-%d %H:%M} ({settings.user_timezone})."
+            )
+    if not parts:
+        return None
+    return (
+        " ".join(parts)
+        + " Use this for dates, units, currency and local context. Reply in the language of the user's message."
+    )
+
+
 async def create_completion(
     prompt: str,
     model: str | None = None,
@@ -83,10 +106,11 @@ async def create_completion(
         raise OpenRouterConfigError("OpenRouter API key is not configured")
 
     selected_model = model or settings.default_ai_model
-    body: dict[str, Any] = {
-        "model": selected_model,
-        "messages": [{"role": "user", "content": prompt}],
-    }
+    messages = [{"role": "user", "content": prompt}]
+    context = build_context_message()
+    if context:
+        messages.insert(0, {"role": "system", "content": context})
+    body: dict[str, Any] = {"model": selected_model, "messages": messages}
     if temperature is not None:
         body["temperature"] = temperature
     if max_tokens is not None:

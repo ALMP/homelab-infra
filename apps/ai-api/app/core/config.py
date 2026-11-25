@@ -11,6 +11,10 @@ class Settings(BaseSettings):
     default_ai_model: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
     openrouter_timeout_seconds: float = 60.0
 
+    # TODO: fetch the user's location dynamically instead of a fixed setting.
+    user_location: str = "Kraków, Poland"
+    user_timezone: str = "Europe/Warsaw"
+
     telegram_bot_token: str = ""
     telegram_allowed_user_id: int | None = None
 
