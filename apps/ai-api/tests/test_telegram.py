@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from app.services import telegram
@@ -47,6 +49,28 @@ def completion(monkeypatch, result=None, error=None):
         return result
 
     monkeypatch.setattr(telegram, "create_completion", fake)
+
+
+async def test_typing_is_shown_while_waiting_for_model(monkeypatch, send, sent, saved):
+    monkeypatch.setattr(telegram, "TYPING_REFRESH_SECONDS", 0.01)
+    typed = []
+
+    async def typing(chat_id: int) -> None:
+        typed.append(chat_id)
+
+    async def slow(prompt, **kwargs):
+        await asyncio.sleep(0.05)
+        return CompletionResult("Hi", "model/x", None, 1)
+
+    monkeypatch.setattr(telegram, "create_completion", slow)
+
+    await telegram.handle_update(make_update(ALLOWED, "Hello"), send, ALLOWED, typing)
+
+    count = len(typed)
+    await asyncio.sleep(0.05)
+    assert count >= 2
+    assert len(typed) == count
+    assert sent == [(111, "Hi")]
 
 
 async def test_authorized_message_gets_answer_and_is_saved(monkeypatch, send, sent, saved):
