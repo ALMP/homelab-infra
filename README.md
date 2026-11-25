@@ -35,6 +35,13 @@ Daily backup via cron (`crontab -e`):
 0 3 * * * /opt/homelab/scripts/backup-postgres.sh >> /opt/homelab/backups/backup.log 2>&1
 ```
 
+## Conversation memory
+
+The Telegram bot keeps the last `CONVERSATION_HISTORY_MESSAGES` (default 20, 0 disables) messages of each
+topic in the `conversation_messages` table and sends them to the model as context. `/reset` (or `/new`)
+clears the current topic. After pulling a version that adds a migration, apply it:
+`docker compose exec ai-api alembic upgrade head`.
+
 ## Project structure
 
 ```text

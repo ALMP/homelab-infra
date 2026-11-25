@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     # Requests per minute; 0 disables the limit
     rate_limit_per_minute: int = 10
 
+    # Messages (user + assistant) of a Telegram topic sent to the model as context; 0 disables
+    conversation_history_messages: int = 20
+
     # TODO: fetch the user's location dynamically instead of a fixed setting.
     user_location: str = "Kraków, Poland"
     user_timezone: str = "Europe/Warsaw"

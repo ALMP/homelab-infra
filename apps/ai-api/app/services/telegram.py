@@ -10,6 +10,7 @@ import httpx
 from app.core.config import settings
 from app.db.models import AIRequest
 from app.db.session import SessionLocal
+from app.services import conversation
 from app.services.openrouter import (
     OpenRouterConfigError,
     OpenRouterError,
@@ -31,6 +32,7 @@ START_TEXT = "Online. Send me a message and I will pass it to the model."
 ERROR_TEXT = "Sorry, the model request failed. Try again later."
 TIMEOUT_TEXT = "The model took too long to respond."
 RATE_LIMIT_TEXT = "Too many requests. Try again in {seconds} s."
+RESET_TEXT = "Context of this topic cleared."
 
 SendFunc = Callable[[int, str, int | None], Awaitable[None]]
 TypingFunc = Callable[[int, int | None], Awaitable[None]]
@@ -168,6 +170,11 @@ async def handle_update(
         await send(chat_id, handle_model_command(argument.strip()), thread_id)
         return
 
+    if command in ("/reset", "/new") or command.startswith(("/reset@", "/new@")):
+        await asyncio.to_thread(conversation.clear_history, chat_id, thread_id)
+        await send(chat_id, RESET_TEXT, thread_id)
+        return
+
     wait = completion_limiter.check("telegram")
     if wait > 0:
         await send(chat_id, RATE_LIMIT_TEXT.format(seconds=math.ceil(wait)), thread_id)
@@ -175,7 +182,8 @@ async def handle_update(
 
     try:
         async with keep_typing(typing, chat_id, thread_id):
-            result = await create_completion(prompt=text, model=selected_model)
+            history = await asyncio.to_thread(conversation.get_history, chat_id, thread_id)
+            result = await create_completion(prompt=text, model=selected_model, history=history)
     except OpenRouterTimeoutError:
         await send(chat_id, TIMEOUT_TEXT, thread_id)
         return
@@ -190,6 +198,8 @@ async def handle_update(
     await asyncio.to_thread(
         save_request, text, result.answer, result.model, result.cost, result.total_tokens
     )
+    if result.answer:
+        await asyncio.to_thread(conversation.add_turn, chat_id, thread_id, text, result.answer)
     await send(chat_id, result.answer or "(empty answer)", thread_id)
 
 

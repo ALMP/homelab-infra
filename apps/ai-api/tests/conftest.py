@@ -7,7 +7,22 @@ from sqlalchemy.pool import StaticPool
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
-from app.services import rate_limit
+from app.services import conversation, rate_limit
+
+
+@pytest.fixture(autouse=True)
+def conversation_db(monkeypatch):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    monkeypatch.setattr(
+        conversation, "SessionLocal", sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    )
+    yield
+    engine.dispose()
 
 
 @pytest.fixture(autouse=True)
