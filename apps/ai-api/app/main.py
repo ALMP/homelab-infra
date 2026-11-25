@@ -1,3 +1,7 @@
+import asyncio
+import contextlib
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, HTTPException
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -5,10 +9,25 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api.routes.ai_requests import router as ai_requests_router
 from app.core.config import settings
 from app.db.session import engine
+from app.services.telegram import poll_forever, telegram_enabled
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    task = asyncio.create_task(poll_forever()) if telegram_enabled() else None
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
 
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
+    lifespan=lifespan,
 )
 
 app.include_router(
