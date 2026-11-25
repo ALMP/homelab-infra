@@ -11,6 +11,9 @@ class Settings(BaseSettings):
     default_ai_model: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
     openrouter_timeout_seconds: float = 60.0
 
+    telegram_bot_token: str = ""
+    telegram_allowed_user_id: int | None = None
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

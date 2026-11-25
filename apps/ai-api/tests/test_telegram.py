@@ -1,0 +1,93 @@
+import pytest
+
+from app.services import telegram
+from app.services.openrouter import CompletionResult, OpenRouterProviderError
+
+ALLOWED = 111
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+def make_update(user_id: int, text: str | None, chat_id: int = 111) -> dict:
+    message = {"from": {"id": user_id}, "chat": {"id": chat_id}}
+    if text is not None:
+        message["text"] = text
+    return {"update_id": 1, "message": message}
+
+
+@pytest.fixture
+def sent():
+    return []
+
+
+@pytest.fixture
+def send(sent):
+    async def _send(chat_id: int, text: str) -> None:
+        sent.append((chat_id, text))
+
+    return _send
+
+
+@pytest.fixture
+def saved(monkeypatch):
+    rows = []
+    monkeypatch.setattr(telegram, "save_request", lambda *args: rows.append(args))
+    return rows
+
+
+def completion(monkeypatch, result=None, error=None):
+    async def fake(prompt, **kwargs):
+        if error:
+            raise error
+        return result
+
+    monkeypatch.setattr(telegram, "create_completion", fake)
+
+
+async def test_authorized_message_gets_answer_and_is_saved(monkeypatch, send, sent, saved):
+    completion(monkeypatch, CompletionResult("Hi there", "model/x", None, 5))
+
+    await telegram.handle_update(make_update(ALLOWED, "Hello"), send, ALLOWED)
+
+    assert sent == [(111, "Hi there")]
+    assert saved == [("Hello", "Hi there", "model/x", None, 5)]
+
+
+async def test_unauthorized_user_is_ignored(monkeypatch, send, sent, saved):
+    completion(monkeypatch, error=AssertionError("model must not be called"))
+
+    await telegram.handle_update(make_update(999, "Hello"), send, ALLOWED)
+
+    assert sent == []
+    assert saved == []
+
+
+async def test_start_command_does_not_call_model(monkeypatch, send, sent, saved):
+    completion(monkeypatch, error=AssertionError("model must not be called"))
+
+    await telegram.handle_update(make_update(ALLOWED, "/start"), send, ALLOWED)
+
+    assert sent == [(111, telegram.START_TEXT)]
+    assert saved == []
+
+
+async def test_provider_error_sends_error_text_and_saves_nothing(monkeypatch, send, sent, saved):
+    completion(monkeypatch, error=OpenRouterProviderError("boom"))
+
+    await telegram.handle_update(make_update(ALLOWED, "Hello"), send, ALLOWED)
+
+    assert sent == [(111, telegram.ERROR_TEXT)]
+    assert saved == []
+
+
+async def test_non_text_message_is_ignored(monkeypatch, send, sent, saved):
+    completion(monkeypatch, error=AssertionError("model must not be called"))
+
+    await telegram.handle_update(make_update(ALLOWED, None), send, ALLOWED)
+
+    assert sent == []
