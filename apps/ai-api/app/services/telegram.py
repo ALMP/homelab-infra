@@ -10,7 +10,7 @@ import httpx
 from app.core.config import settings
 from app.db.models import AIRequest
 from app.db.session import SessionLocal
-from app.services import conversation
+from app.services import chat_settings, conversation
 from app.services.openrouter import (
     OpenRouterConfigError,
     OpenRouterError,
@@ -87,24 +87,20 @@ MODEL_PRESETS = [
     "openai/gpt-5-nano",
 ]
 
-# The selected model lives in memory and resets to the default on restart
-selected_model: str | None = None
 
-
-def handle_model_command(argument: str) -> str:
-    global selected_model
-
+# The model is stored per topic; topics without a stored model use the default
+def handle_model_command(argument: str, chat_id: int, thread_id: int | None) -> str:
     if argument in ("reset", "default"):
-        selected_model = None
+        chat_settings.set_model(chat_id, thread_id, None)
     elif argument:
         if argument.isdigit() and 1 <= int(argument) <= len(MODEL_PRESETS):
-            selected_model = MODEL_PRESETS[int(argument) - 1]
-        elif "/" in argument and " " not in argument:
-            selected_model = argument
+            chat_settings.set_model(chat_id, thread_id, MODEL_PRESETS[int(argument) - 1])
+        elif "/" in argument and " " not in argument and len(argument) <= 100:
+            chat_settings.set_model(chat_id, thread_id, argument)
         else:
             return "Unknown model. Send /model to see the list."
 
-    current = selected_model or settings.default_ai_model
+    current = chat_settings.get_model(chat_id, thread_id) or settings.default_ai_model
     lines = [f"Current model: {current}", "", "Presets:"]
     lines += [f"{i}. {model}" for i, model in enumerate(MODEL_PRESETS, start=1)]
     lines += [
@@ -167,7 +163,8 @@ async def handle_update(
 
     command, _, argument = text.strip().partition(" ")
     if command == "/model" or command.startswith("/model@"):
-        await send(chat_id, handle_model_command(argument.strip()), thread_id)
+        reply = await asyncio.to_thread(handle_model_command, argument.strip(), chat_id, thread_id)
+        await send(chat_id, reply, thread_id)
         return
 
     if command in ("/reset", "/new") or command.startswith(("/reset@", "/new@")):
@@ -183,7 +180,8 @@ async def handle_update(
     try:
         async with keep_typing(typing, chat_id, thread_id):
             history = await asyncio.to_thread(conversation.get_history, chat_id, thread_id)
-            result = await create_completion(prompt=text, model=selected_model, history=history)
+            model = await asyncio.to_thread(chat_settings.get_model, chat_id, thread_id)
+            result = await create_completion(prompt=text, model=model, history=history)
     except OpenRouterTimeoutError:
         await send(chat_id, TIMEOUT_TEXT, thread_id)
         return
