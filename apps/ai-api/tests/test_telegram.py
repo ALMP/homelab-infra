@@ -15,8 +15,12 @@ def anyio_backend():
     return "asyncio"
 
 
-def make_update(user_id: int, text: str | None, chat_id: int = 111) -> dict:
+def make_update(
+    user_id: int, text: str | None, chat_id: int = 111, thread_id: int | None = None
+) -> dict:
     message = {"from": {"id": user_id}, "chat": {"id": chat_id}}
+    if thread_id is not None:
+        message["message_thread_id"] = thread_id
     if text is not None:
         message["text"] = text
     return {"update_id": 1, "message": message}
@@ -29,7 +33,7 @@ def sent():
 
 @pytest.fixture
 def send(sent):
-    async def _send(chat_id: int, text: str) -> None:
+    async def _send(chat_id: int, text: str, thread_id: int | None = None) -> None:
         sent.append((chat_id, text))
 
     return _send
@@ -107,7 +111,7 @@ async def test_typing_is_shown_while_waiting_for_model(monkeypatch, send, sent, 
     monkeypatch.setattr(telegram, "TYPING_REFRESH_SECONDS", 0.01)
     typed = []
 
-    async def typing(chat_id: int) -> None:
+    async def typing(chat_id: int, thread_id: int | None = None) -> None:
         typed.append(chat_id)
 
     async def slow(prompt, **kwargs):
@@ -179,3 +183,29 @@ async def test_non_text_message_is_ignored(monkeypatch, send, sent, saved):
     await telegram.handle_update(make_update(ALLOWED, None), send, ALLOWED)
 
     assert sent == []
+
+
+async def test_reply_and_typing_go_to_the_same_topic(monkeypatch, saved):
+    async def slow(prompt, **kwargs):
+        await asyncio.sleep(0.02)
+        return CompletionResult("Hi", "model/x", None, 1)
+
+    monkeypatch.setattr(telegram, "create_completion", slow)
+    replies, typed = [], []
+
+    async def send(chat_id, text, thread_id):
+        replies.append((chat_id, text, thread_id))
+
+    async def typing(chat_id, thread_id):
+        typed.append(thread_id)
+
+    await telegram.handle_update(make_update(ALLOWED, "Hello", thread_id=7), send, ALLOWED, typing)
+    await telegram.handle_update(make_update(ALLOWED, "/start"), send, ALLOWED)
+
+    assert replies == [(111, "Hi", 7), (111, telegram.START_TEXT, None)]
+    assert typed and set(typed) == {7}
+
+
+def test_with_thread_adds_topic_only_when_present():
+    assert telegram.with_thread({"a": 1}, 5) == {"a": 1, "message_thread_id": 5}
+    assert telegram.with_thread({"a": 1}, None) == {"a": 1}

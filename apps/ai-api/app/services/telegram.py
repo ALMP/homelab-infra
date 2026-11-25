@@ -32,13 +32,13 @@ ERROR_TEXT = "Sorry, the model request failed. Try again later."
 TIMEOUT_TEXT = "The model took too long to respond."
 RATE_LIMIT_TEXT = "Too many requests. Try again in {seconds} s."
 
-SendFunc = Callable[[int, str], Awaitable[None]]
-TypingFunc = Callable[[int], Awaitable[None]]
+SendFunc = Callable[[int, str, int | None], Awaitable[None]]
+TypingFunc = Callable[[int, int | None], Awaitable[None]]
 TYPING_REFRESH_SECONDS = 4.0
 
 
 @asynccontextmanager
-async def keep_typing(typing: TypingFunc | None, chat_id: int):
+async def keep_typing(typing: TypingFunc | None, chat_id: int, thread_id: int | None = None):
     # Telegram shows the "typing" status for ~5 seconds, so it has to be refreshed
     if typing is None:
         yield
@@ -47,7 +47,7 @@ async def keep_typing(typing: TypingFunc | None, chat_id: int):
     async def loop() -> None:
         while True:
             try:
-                await typing(chat_id)
+                await typing(chat_id, thread_id)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Telegram typing action failed: %s", type(exc).__name__)
             await asyncio.sleep(TYPING_REFRESH_SECONDS)
@@ -127,6 +127,13 @@ def split_message(text: str, limit: int = MAX_MESSAGE_LENGTH) -> list[str]:
     return [part for part in parts if part]
 
 
+def with_thread(payload: dict[str, Any], thread_id: int | None) -> dict[str, Any]:
+    # replies must carry the topic id, otherwise they land in the general topic
+    if thread_id is not None:
+        payload["message_thread_id"] = thread_id
+    return payload
+
+
 async def handle_update(
     update: dict[str, Any],
     send: SendFunc,
@@ -141,6 +148,9 @@ async def handle_update(
     chat = message.get("chat") or {}
     text = message.get("text")
     chat_id = chat.get("id")
+    thread_id = message.get("message_thread_id")
+    if not isinstance(thread_id, int):
+        thread_id = None
 
     if sender.get("id") != allowed_user_id:
         logger.warning("Ignored Telegram message from unauthorized user id=%s", sender.get("id"))
@@ -150,37 +160,37 @@ async def handle_update(
         return
 
     if text.strip() == "/start":
-        await send(chat_id, START_TEXT)
+        await send(chat_id, START_TEXT, thread_id)
         return
 
     command, _, argument = text.strip().partition(" ")
     if command == "/model" or command.startswith("/model@"):
-        await send(chat_id, handle_model_command(argument.strip()))
+        await send(chat_id, handle_model_command(argument.strip()), thread_id)
         return
 
     wait = completion_limiter.check("telegram")
     if wait > 0:
-        await send(chat_id, RATE_LIMIT_TEXT.format(seconds=math.ceil(wait)))
+        await send(chat_id, RATE_LIMIT_TEXT.format(seconds=math.ceil(wait)), thread_id)
         return
 
     try:
-        async with keep_typing(typing, chat_id):
+        async with keep_typing(typing, chat_id, thread_id):
             result = await create_completion(prompt=text, model=selected_model)
     except OpenRouterTimeoutError:
-        await send(chat_id, TIMEOUT_TEXT)
+        await send(chat_id, TIMEOUT_TEXT, thread_id)
         return
     except OpenRouterConfigError:
         logger.error("OpenRouter is not configured")
-        await send(chat_id, ERROR_TEXT)
+        await send(chat_id, ERROR_TEXT, thread_id)
         return
     except OpenRouterError:
-        await send(chat_id, ERROR_TEXT)
+        await send(chat_id, ERROR_TEXT, thread_id)
         return
 
     await asyncio.to_thread(
         save_request, text, result.answer, result.model, result.cost, result.total_tokens
     )
-    await send(chat_id, result.answer or "(empty answer)")
+    await send(chat_id, result.answer or "(empty answer)", thread_id)
 
 
 async def poll_forever() -> None:
@@ -192,17 +202,17 @@ async def poll_forever() -> None:
 
     async with httpx.AsyncClient(timeout=POLL_TIMEOUT_SECONDS + 10) as client:
 
-        async def send(chat_id: int, text: str) -> None:
+        async def send(chat_id: int, text: str, thread_id: int | None) -> None:
             for part in split_message(text):
                 await client.post(
                     f"{base_url}/sendMessage",
-                    json={"chat_id": chat_id, "text": part},
+                    json=with_thread({"chat_id": chat_id, "text": part}, thread_id),
                 )
 
-        async def typing(chat_id: int) -> None:
+        async def typing(chat_id: int, thread_id: int | None) -> None:
             await client.post(
                 f"{base_url}/sendChatAction",
-                json={"chat_id": chat_id, "action": "typing"},
+                json=with_thread({"chat_id": chat_id, "action": "typing"}, thread_id),
             )
 
         logger.info("Telegram polling started")
