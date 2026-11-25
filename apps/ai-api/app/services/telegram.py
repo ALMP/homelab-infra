@@ -75,6 +75,21 @@ def save_request(prompt: str, answer: str, model: str, cost, total_tokens) -> No
         db.commit()
 
 
+def split_message(text: str, limit: int = MAX_MESSAGE_LENGTH) -> list[str]:
+    """Splits text into chunks within Telegram's limit, preferring paragraph/line/word breaks."""
+    parts = []
+    rest = text
+    while len(rest) > limit:
+        window = rest[:limit]
+        cut = max(window.rfind("\n\n"), window.rfind("\n"), window.rfind(" "))
+        if cut < limit // 2:
+            cut = limit
+        parts.append(rest[:cut].rstrip())
+        rest = rest[cut:].lstrip("\n ")
+    parts.append(rest)
+    return [part for part in parts if part]
+
+
 async def handle_update(
     update: dict[str, Any],
     send: SendFunc,
@@ -136,10 +151,11 @@ async def poll_forever() -> None:
     async with httpx.AsyncClient(timeout=POLL_TIMEOUT_SECONDS + 10) as client:
 
         async def send(chat_id: int, text: str) -> None:
-            await client.post(
-                f"{base_url}/sendMessage",
-                json={"chat_id": chat_id, "text": text[:MAX_MESSAGE_LENGTH]},
-            )
+            for part in split_message(text):
+                await client.post(
+                    f"{base_url}/sendMessage",
+                    json={"chat_id": chat_id, "text": part},
+                )
 
         async def typing(chat_id: int) -> None:
             await client.post(
