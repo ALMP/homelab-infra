@@ -73,6 +73,36 @@ def test_split_message_short_text_is_unchanged():
     assert telegram.split_message("hello") == ["hello"]
 
 
+async def test_model_command_switches_model_used_for_requests(monkeypatch, send, sent, saved):
+    monkeypatch.setattr(telegram, "selected_model", None)
+    used = []
+
+    async def fake(prompt, **kwargs):
+        used.append(kwargs.get("model"))
+        return CompletionResult("ok", "m", None, 1)
+
+    monkeypatch.setattr(telegram, "create_completion", fake)
+
+    await telegram.handle_update(make_update(ALLOWED, "/model 3"), send, ALLOWED)
+    await telegram.handle_update(make_update(ALLOWED, "hi"), send, ALLOWED)
+    await telegram.handle_update(make_update(ALLOWED, "/model reset"), send, ALLOWED)
+    await telegram.handle_update(make_update(ALLOWED, "hi"), send, ALLOWED)
+
+    assert "Current model: deepseek/deepseek-v4-flash" in sent[0][1]
+    assert used == ["deepseek/deepseek-v4-flash", None]
+    assert "Current model: " + telegram.settings.default_ai_model in sent[2][1]
+
+
+async def test_model_command_rejects_garbage(monkeypatch, send, sent):
+    monkeypatch.setattr(telegram, "selected_model", None)
+
+    await telegram.handle_update(make_update(ALLOWED, "/model 99"), send, ALLOWED)
+    await telegram.handle_update(make_update(ALLOWED, "/model nonsense"), send, ALLOWED)
+
+    assert all(text.startswith("Unknown model") for _, text in sent)
+    assert telegram.selected_model is None
+
+
 async def test_typing_is_shown_while_waiting_for_model(monkeypatch, send, sent, saved):
     monkeypatch.setattr(telegram, "TYPING_REFRESH_SECONDS", 0.01)
     typed = []

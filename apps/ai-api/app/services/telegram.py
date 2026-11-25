@@ -75,6 +75,43 @@ def save_request(prompt: str, answer: str, model: str, cost, total_tokens) -> No
         db.commit()
 
 
+MODEL_PRESETS = [
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "google/gemma-4-31b-it:free",
+    "deepseek/deepseek-v4-flash",
+    "qwen/qwen3.7-flash",
+    "anthropic/claude-haiku-5.5",
+    "mistralai/mistral-small-3.2-24b-instruct",
+    "openai/gpt-5-nano",
+]
+
+# The selected model lives in memory and resets to the default on restart
+selected_model: str | None = None
+
+
+def handle_model_command(argument: str) -> str:
+    global selected_model
+
+    if argument in ("reset", "default"):
+        selected_model = None
+    elif argument:
+        if argument.isdigit() and 1 <= int(argument) <= len(MODEL_PRESETS):
+            selected_model = MODEL_PRESETS[int(argument) - 1]
+        elif "/" in argument and " " not in argument:
+            selected_model = argument
+        else:
+            return "Unknown model. Send /model to see the list."
+
+    current = selected_model or settings.default_ai_model
+    lines = [f"Current model: {current}", "", "Presets:"]
+    lines += [f"{i}. {model}" for i, model in enumerate(MODEL_PRESETS, start=1)]
+    lines += [
+        "",
+        "/model <number> or /model <provider/model-id> to switch, /model reset for default.",
+    ]
+    return "\n".join(lines)
+
+
 def split_message(text: str, limit: int = MAX_MESSAGE_LENGTH) -> list[str]:
     """Splits text into chunks within Telegram's limit, preferring paragraph/line/word breaks."""
     parts = []
@@ -116,6 +153,11 @@ async def handle_update(
         await send(chat_id, START_TEXT)
         return
 
+    command, _, argument = text.strip().partition(" ")
+    if command == "/model" or command.startswith("/model@"):
+        await send(chat_id, handle_model_command(argument.strip()))
+        return
+
     wait = completion_limiter.check("telegram")
     if wait > 0:
         await send(chat_id, RATE_LIMIT_TEXT.format(seconds=math.ceil(wait)))
@@ -123,7 +165,7 @@ async def handle_update(
 
     try:
         async with keep_typing(typing, chat_id):
-            result = await create_completion(prompt=text)
+            result = await create_completion(prompt=text, model=selected_model)
     except OpenRouterTimeoutError:
         await send(chat_id, TIMEOUT_TEXT)
         return
