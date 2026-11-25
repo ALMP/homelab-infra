@@ -6,6 +6,7 @@ Personal self-hosted environment for AI experiments, automation, and developer i
 
 - **n8n** — workflow automation
 - **Uptime Kuma** — service monitoring
+- **Prometheus + Grafana** — metrics and dashboards (node-exporter for the host, cAdvisor for containers)
 - **Tailscale** — private remote access
 - **Docker Compose** — container orchestration
 
@@ -34,6 +35,13 @@ Daily backup via cron (`crontab -e`):
 ```cron
 0 3 * * * /opt/homelab/scripts/backup-postgres.sh >> /opt/homelab/backups/backup.log 2>&1
 ```
+
+## Monitoring
+
+Grafana (`127.0.0.1:3000`) and Prometheus (`127.0.0.1:9090`) listen only on localhost; open them through an SSH
+tunnel (`ssh -L 3000:127.0.0.1:3000 <pi>`). Grafana needs `GRAFANA_ADMIN_PASSWORD` in `.env`. The Prometheus
+datasource is provisioned from `monitoring/`; import community dashboards by ID in Grafana
+(Node Exporter Full: 1860, cAdvisor: 14282). Metrics are kept for 30 days.
 
 ## Conversation memory
 
