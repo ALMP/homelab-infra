@@ -51,6 +51,28 @@ def completion(monkeypatch, result=None, error=None):
     monkeypatch.setattr(telegram, "create_completion", fake)
 
 
+def test_split_message_keeps_all_text_within_limit():
+    text = "\n\n".join(f"Paragraph {i} " + "word " * 40 for i in range(60))
+
+    parts = telegram.split_message(text, limit=500)
+
+    assert len(parts) > 1
+    assert all(len(part) <= 500 for part in parts)
+    assert "".join(parts).replace(" ", "").replace("\n", "") == text.replace(" ", "").replace(
+        "\n", ""
+    )
+
+
+def test_split_message_handles_text_without_breaks():
+    parts = telegram.split_message("x" * 1050, limit=500)
+
+    assert [len(part) for part in parts] == [500, 500, 50]
+
+
+def test_split_message_short_text_is_unchanged():
+    assert telegram.split_message("hello") == ["hello"]
+
+
 async def test_typing_is_shown_while_waiting_for_model(monkeypatch, send, sent, saved):
     monkeypatch.setattr(telegram, "TYPING_REFRESH_SECONDS", 0.01)
     typed = []
