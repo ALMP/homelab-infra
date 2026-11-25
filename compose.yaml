@@ -95,7 +95,7 @@ services:
       - /sys:/sys:ro
       - /var/lib/docker/:/var/lib/docker:ro
       - /dev/disk/:/dev/disk:ro
-    mem_limit: 192m
+    mem_limit: 256m
     logging:
       driver: local
 
