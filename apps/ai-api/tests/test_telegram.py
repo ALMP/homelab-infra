@@ -73,6 +73,18 @@ async def test_typing_is_shown_while_waiting_for_model(monkeypatch, send, sent, 
     assert sent == [(111, "Hi")]
 
 
+async def test_rate_limited_message_is_not_sent_to_model(monkeypatch, send, sent, saved):
+    completion(monkeypatch, CompletionResult("Hi", "model/x", None, 1))
+    monkeypatch.setattr(telegram.completion_limiter, "limit", 1)
+
+    await telegram.handle_update(make_update(ALLOWED, "one"), send, ALLOWED)
+    await telegram.handle_update(make_update(ALLOWED, "two"), send, ALLOWED)
+
+    assert sent[0] == (111, "Hi")
+    assert sent[1][1].startswith("Too many requests")
+    assert len(saved) == 1
+
+
 async def test_authorized_message_gets_answer_and_is_saved(monkeypatch, send, sent, saved):
     completion(monkeypatch, CompletionResult("Hi there", "model/x", None, 5))
 

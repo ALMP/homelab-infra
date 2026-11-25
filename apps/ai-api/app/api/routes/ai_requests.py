@@ -1,3 +1,5 @@
+import math
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -16,6 +18,7 @@ from app.services.openrouter import (
     OpenRouterTimeoutError,
     create_completion,
 )
+from app.services.rate_limit import completion_limiter
 
 router = APIRouter(
     prefix="/ai-requests",
@@ -32,6 +35,14 @@ async def run_ai_request(
     request: AIRequestRun,
     db: Session = Depends(get_db),
 ) -> AIRequest:
+    wait = completion_limiter.check("api")
+    if wait > 0:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Rate limit exceeded",
+            headers={"Retry-After": str(math.ceil(wait))},
+        )
+
     try:
         result = await create_completion(
             prompt=request.prompt,

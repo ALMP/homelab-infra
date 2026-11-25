@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import datetime
@@ -96,6 +97,52 @@ def build_context_message() -> str | None:
     )
 
 
+RETRYABLE_STATUSES = {429, 502, 503, 504}
+MAX_RETRY_DELAY_SECONDS = 10.0
+
+
+def _retry_delay(response: httpx.Response | None, attempt: int) -> float:
+    delay = settings.openrouter_retry_backoff_seconds * 2**attempt
+    if response is not None:
+        try:
+            delay = max(delay, float(response.headers["retry-after"]))
+        except (KeyError, ValueError):
+            pass
+    return min(delay, MAX_RETRY_DELAY_SECONDS)
+
+
+async def _post_with_retries(body: dict[str, Any], headers: dict[str, str]) -> httpx.Response:
+    """Retries temporary failures (429, 5xx gateway errors, connection errors) with backoff.
+
+    Timeouts are not retried because each attempt can already take a long time.
+    """
+    attempt = 0
+    async with httpx.AsyncClient(
+        base_url=settings.openrouter_base_url,
+        timeout=settings.openrouter_timeout_seconds,
+    ) as client:
+        while True:
+            response: httpx.Response | None = None
+            try:
+                response = await client.post("/chat/completions", json=body, headers=headers)
+            except httpx.TimeoutException as exc:
+                raise OpenRouterTimeoutError("OpenRouter request timed out") from exc
+            except httpx.HTTPError as exc:
+                logger.warning("OpenRouter request failed: %s", type(exc).__name__)
+                if attempt >= settings.openrouter_max_retries:
+                    raise OpenRouterProviderError("Could not reach OpenRouter") from exc
+            else:
+                if (
+                    response.status_code not in RETRYABLE_STATUSES
+                    or attempt >= settings.openrouter_max_retries
+                ):
+                    return response
+                logger.warning("OpenRouter returned HTTP %s, retrying", response.status_code)
+
+            await asyncio.sleep(_retry_delay(response, attempt))
+            attempt += 1
+
+
 async def create_completion(
     prompt: str,
     model: str | None = None,
@@ -118,17 +165,7 @@ async def create_completion(
 
     headers = {"Authorization": f"Bearer {settings.openrouter_api_key}"}
 
-    try:
-        async with httpx.AsyncClient(
-            base_url=settings.openrouter_base_url,
-            timeout=settings.openrouter_timeout_seconds,
-        ) as client:
-            response = await client.post("/chat/completions", json=body, headers=headers)
-    except httpx.TimeoutException as exc:
-        raise OpenRouterTimeoutError("OpenRouter request timed out") from exc
-    except httpx.HTTPError as exc:
-        logger.warning("OpenRouter request failed: %s", type(exc).__name__)
-        raise OpenRouterProviderError("Could not reach OpenRouter") from exc
+    response = await _post_with_retries(body, headers)
 
     if response.status_code >= 400:
         logger.warning("OpenRouter returned HTTP %s", response.status_code)
