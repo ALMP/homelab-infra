@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 import httpx
@@ -29,6 +30,32 @@ ERROR_TEXT = "Sorry, the model request failed. Try again later."
 TIMEOUT_TEXT = "The model took too long to respond."
 
 SendFunc = Callable[[int, str], Awaitable[None]]
+TypingFunc = Callable[[int], Awaitable[None]]
+TYPING_REFRESH_SECONDS = 4.0
+
+
+@asynccontextmanager
+async def keep_typing(typing: TypingFunc | None, chat_id: int):
+    # Telegram shows the "typing" status for ~5 seconds, so it has to be refreshed
+    if typing is None:
+        yield
+        return
+
+    async def loop() -> None:
+        while True:
+            try:
+                await typing(chat_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Telegram typing action failed: %s", type(exc).__name__)
+            await asyncio.sleep(TYPING_REFRESH_SECONDS)
+
+    task = asyncio.create_task(loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
 
 
 def save_request(prompt: str, answer: str, model: str, cost, total_tokens) -> None:
@@ -49,6 +76,7 @@ async def handle_update(
     update: dict[str, Any],
     send: SendFunc,
     allowed_user_id: int,
+    typing: TypingFunc | None = None,
 ) -> None:
     message = update.get("message")
     if not isinstance(message, dict):
@@ -71,7 +99,8 @@ async def handle_update(
         return
 
     try:
-        result = await create_completion(prompt=text)
+        async with keep_typing(typing, chat_id):
+            result = await create_completion(prompt=text)
     except OpenRouterTimeoutError:
         await send(chat_id, TIMEOUT_TEXT)
         return
@@ -104,6 +133,12 @@ async def poll_forever() -> None:
                 json={"chat_id": chat_id, "text": text[:MAX_MESSAGE_LENGTH]},
             )
 
+        async def typing(chat_id: int) -> None:
+            await client.post(
+                f"{base_url}/sendChatAction",
+                json={"chat_id": chat_id, "action": "typing"},
+            )
+
         logger.info("Telegram polling started")
         while True:
             try:
@@ -124,7 +159,7 @@ async def poll_forever() -> None:
             for update in updates:
                 offset = update["update_id"] + 1
                 try:
-                    await handle_update(update, send, allowed_user_id)
+                    await handle_update(update, send, allowed_user_id, typing)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Telegram update handling failed: %s", type(exc).__name__)
 
