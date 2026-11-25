@@ -7,7 +7,7 @@ from sqlalchemy.pool import StaticPool
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
-from app.services import conversation, rate_limit
+from app.services import chat_settings, conversation, rate_limit
 
 
 @pytest.fixture(autouse=True)
@@ -18,9 +18,9 @@ def conversation_db(monkeypatch):
         poolclass=StaticPool,
     )
     Base.metadata.create_all(bind=engine)
-    monkeypatch.setattr(
-        conversation, "SessionLocal", sessionmaker(bind=engine, autoflush=False, autocommit=False)
-    )
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    monkeypatch.setattr(conversation, "SessionLocal", factory)
+    monkeypatch.setattr(chat_settings, "SessionLocal", factory)
     yield
     engine.dispose()
 
