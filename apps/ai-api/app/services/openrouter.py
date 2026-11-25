@@ -148,12 +148,13 @@ async def create_completion(
     model: str | None = None,
     temperature: float | None = None,
     max_tokens: int | None = None,
+    history: list[dict[str, str]] | None = None,
 ) -> CompletionResult:
     if not settings.openrouter_api_key:
         raise OpenRouterConfigError("OpenRouter API key is not configured")
 
     selected_model = model or settings.default_ai_model
-    messages = [{"role": "user", "content": prompt}]
+    messages = [*(history or []), {"role": "user", "content": prompt}]
     context = build_context_message()
     if context:
         messages.insert(0, {"role": "system", "content": context})

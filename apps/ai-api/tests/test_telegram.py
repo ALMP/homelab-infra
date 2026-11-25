@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from app.services import telegram
+from app.services import conversation, telegram
 from app.services.openrouter import CompletionResult, OpenRouterProviderError
 
 ALLOWED = 111
@@ -209,3 +209,43 @@ async def test_reply_and_typing_go_to_the_same_topic(monkeypatch, saved):
 def test_with_thread_adds_topic_only_when_present():
     assert telegram.with_thread({"a": 1}, 5) == {"a": 1, "message_thread_id": 5}
     assert telegram.with_thread({"a": 1}, None) == {"a": 1}
+
+
+async def test_each_topic_has_its_own_history_and_reset_clears_it(monkeypatch, send, sent, saved):
+    seen = []
+
+    async def fake(prompt, history=None, **kwargs):
+        seen.append((prompt, history))
+        return CompletionResult(f"re:{prompt}", "model/x", None, 1)
+
+    monkeypatch.setattr(telegram, "create_completion", fake)
+
+    async def say(text, thread_id):
+        await telegram.handle_update(make_update(ALLOWED, text, thread_id=thread_id), send, ALLOWED)
+
+    await say("one", 1)
+    await say("two", 1)
+    await say("other", 2)
+    await say("/reset", 1)
+    await say("three", 1)
+
+    assert seen[0] == ("one", [])
+    assert seen[1] == (
+        "two",
+        [{"role": "user", "content": "one"}, {"role": "assistant", "content": "re:one"}],
+    )
+    assert seen[2] == ("other", [])
+    assert seen[3] == ("three", [])
+    assert (111, telegram.RESET_TEXT) in sent
+
+
+async def test_history_is_limited_to_latest_messages(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "conversation_history_messages", 4)
+    for i in range(5):
+        conversation.add_turn(1, None, f"q{i}", f"a{i}")
+
+    history = conversation.get_history(1, None)
+
+    assert [m["content"] for m in history] == ["q3", "a3", "q4", "a4"]
