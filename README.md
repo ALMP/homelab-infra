@@ -16,6 +16,12 @@ Personal self-hosted environment for AI experiments, automation, and developer i
 - Docker Engine
 - Docker Compose
 
+## Image versions
+
+Images are pinned by version tag and digest (`tag@sha256:...`) in `compose.yaml` and `apps/ai-api/Dockerfile`.
+To update one: pull the new tag, read its digest (`docker image inspect <image> --format '{{index .RepoDigests 0}}'`),
+update the file, then run `docker compose up -d`. Make a backup first (`scripts/backup-postgres.sh`).
+
 ## PostgreSQL backups
 
 ```bash
