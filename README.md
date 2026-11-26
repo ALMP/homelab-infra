@@ -147,6 +147,28 @@ To disable XERJ, remove `COMPOSE_FILE`, `XERJ_MCP_TOKEN` and the XERJ entries in
 `MCP_AUTO_TOOLS` from `.env`, then run `docker compose up -d --remove-orphans`. The named volume is
 retained; back it up separately from PostgreSQL if the index must be preserved.
 
+### Optional weather tool
+
+The bundled read-only `weather/get_weather` MCP tool uses Open-Meteo for current conditions and a
+seven-day forecast, including today. It defaults to Krakow, Lesser Poland, and can look up another city.
+Ambiguous names require a country or region. Current conditions are model-based, not live station
+observations. City names and coordinates are sent to Open-Meteo; check its usage terms before enabling.
+
+To enable it, append this object to the existing `MCP_SERVERS` JSON array in the private `.env` file
+without removing XERJ or any other server:
+
+```json
+{"transport":"stdio","name":"weather","command":"/usr/local/bin/python","args":["-m","app.mcp.weather"]}
+```
+
+Add `"weather/get_weather"` to the existing `MCP_AUTO_TOOLS` array to allow automatic read-only
+weather queries; otherwise each call requires approval. To change the default city, add an `env` object
+to the weather server entry, for example `"env":{"WEATHER_DEFAULT_LOCATION":"Berlin, Germany"}`.
+The weather default is independent of `USER_LOCATION`; keep both consistent if changing location.
+After updating `.env`, use `docker compose config -q` and `docker compose up -d --build ai-api`, then
+check the MCP status endpoint. The tool runs as an unprivileged subprocess of `ai-api`, not a new
+container; disabling it requires removing its entry and allowlist item and recreating `ai-api`.
+
 ## Project structure
 
 ```text
