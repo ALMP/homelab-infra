@@ -100,6 +100,51 @@ discovered tools; calls outside the read-only allowlist pause for `/approve <id>
 after ten minutes and are cleared if `ai-api` restarts. The agent may make at most three MCP calls per user
 message.
 
+### Optional XERJ search
+
+XERJ is disabled by default. To enable the ARM64 Raspberry Pi deployment, add the following to the
+private `.env` on the Pi (preserve any other configured MCP servers/tools rather than overwriting them).
+First generate a unique 256-bit token with `openssl rand -hex 32`, then replace both `TOKEN` occurrences
+with that same 64-character lowercase hex output. Do not use the example literally, reuse a password,
+commit the token, or share it. The container refuses missing or malformed tokens.
+
+```dotenv
+COMPOSE_FILE=compose.yaml:compose.xerj.yaml
+XERJ_MCP_TOKEN=TOKEN
+MCP_SERVERS='[{"transport":"streamable-http","name":"xerj","url":"http://xerj:9330/mcp","headers":{"Authorization":"Bearer TOKEN"}}]'
+MCP_AUTO_TOOLS='["xerj/xerj_search"]'
+```
+
+Protect `.env` with `chmod 600 .env`. The `COMPOSE_FILE` setting also makes the existing auto-deploy
+script retain the opt-in deployment. Run `docker compose config -q`, then
+`docker compose up -d --build`. Wait for `xerj` to become healthy and check the MCP status endpoint
+described above. The AI API waits for XERJ on initial startup; if a connection is later lost, restart
+`ai-api` with `docker compose restart ai-api` to reconnect.
+
+The pinned [v1.0.0-rc.105 ARM64 release](https://github.com/xerj-org/xerj/releases/tag/v1.0.0-rc.105)
+archive is checked against its SHA-256 during the image build. XERJ runs as an unprivileged user with
+a 512 MiB memory limit and a persistent `homelab_xerj_data` volume. Its node API stays on container
+loopback; only the token-protected MCP HTTP endpoint is reachable on an internal Docker network shared
+with `ai-api`. No XERJ ports are published, feedback is disabled, and the HTTP endpoint exposes
+upstream's read-only tools. Only `xerj/xerj_search` is automatically approved; the other available
+tools still require approval. The bearer token travels unencrypted inside that Docker network: do not
+attach untrusted containers to it. Do not configure external rerank providers for private data.
+Search results sent to the AI model can leave the Pi through the configured model provider.
+
+To index a **copy** of the repository README as a small first corpus:
+
+```bash
+docker compose exec xerj mkdir -p /tmp/xerj-input
+docker compose exec -T xerj sh -c 'cat > /tmp/xerj-input/README.md' < README.md
+docker compose exec xerj sh -c 'export XERJ_API_KEY="$(cat /data/admin.key)"; exec xerj autoindex /tmp/xerj-input --url http://127.0.0.1:9200'
+```
+
+Only copy data you intend to index; `/tmp` is temporary and is cleared on container recreation,
+while indexed data persists in the volume. Keep the data directory out of indexed source trees.
+To disable XERJ, remove `COMPOSE_FILE`, `XERJ_MCP_TOKEN` and the XERJ entries in `MCP_SERVERS` and
+`MCP_AUTO_TOOLS` from `.env`, then run `docker compose up -d --remove-orphans`. The named volume is
+retained; back it up separately from PostgreSQL if the index must be preserved.
+
 ## Project structure
 
 ```text
