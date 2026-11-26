@@ -6,7 +6,7 @@ Personal self-hosted environment for AI experiments, automation, and developer i
 
 - **n8n** — workflow automation
 - **Uptime Kuma** — service monitoring
-- **Prometheus + Grafana** — metrics and dashboards (node-exporter for the host, cAdvisor for containers)
+- **Prometheus + Alertmanager + Grafana** — metrics, alerting and dashboards (node-exporter for the host, cAdvisor for containers)
 - **Tailscale** — private remote access
 - **Docker Compose** — container orchestration
 
@@ -38,10 +38,14 @@ Daily backup via cron (`crontab -e`):
 
 ## Monitoring
 
-Grafana (`127.0.0.1:3000`) and Prometheus (`127.0.0.1:9090`) listen only on localhost; open them through an SSH
-tunnel (`ssh -L 3000:127.0.0.1:3000 <pi>`). Grafana needs `GRAFANA_ADMIN_PASSWORD` in `.env`. The Prometheus
+Grafana (`127.0.0.1:3000`), Prometheus (`127.0.0.1:9090`) and Alertmanager (`127.0.0.1:9093`) listen only on localhost;
+open them through an SSH tunnel (`ssh -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 -L 9093:127.0.0.1:9093 <pi>`).
+Grafana needs `GRAFANA_ADMIN_PASSWORD` in `.env`. The Prometheus
 datasource is provisioned from `monitoring/`; import community dashboards by ID in Grafana
-(Node Exporter Full: 1860, cAdvisor: 14282). Metrics are kept for 30 days.
+(Node Exporter Full: 1860, cAdvisor: 14282). Metrics are kept for 30 days. Prometheus evaluates alerts for host
+memory, root disk space, CPU temperature, system load and container memory; Alertmanager sends firing and resolved
+notifications to the Telegram Alerts topic. Its bot token comes from the existing `TELEGRAM_BOT_TOKEN` in `.env`
+and is mounted as a Compose secret. Alertmanager is available locally on port 9093 for troubleshooting.
 
 ## Auto-deploy
 

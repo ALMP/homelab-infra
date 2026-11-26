@@ -39,6 +39,25 @@ jobs:
       N8N_ENCRYPTION_KEY: ci
       OPENROUTER_API_KEY: ci
       GRAFANA_ADMIN_PASSWORD: ci
+      TELEGRAM_BOT_TOKEN: ci
     steps:
       - uses: actions/checkout@v4
       - run: docker compose config -q
+      - name: Validate Prometheus configuration and rules
+        run: |
+          docker run --rm --entrypoint=promtool -v "$GITHUB_WORKSPACE/monitoring:/etc/prometheus:ro" \
+            prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06 \
+            check config /etc/prometheus/prometheus.yml
+          docker run --rm --entrypoint=promtool -v "$GITHUB_WORKSPACE/monitoring:/etc/prometheus:ro" \
+            prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06 \
+            check rules /etc/prometheus/rules/homelab.yml
+      - name: Validate Alertmanager configuration
+        run: |
+          mkdir -p "$RUNNER_TEMP/alertmanager-secrets"
+          printf 'ci-token' > "$RUNNER_TEMP/alertmanager-secrets/telegram_bot_token"
+          docker run --rm \
+            --entrypoint=amtool \
+            -v "$GITHUB_WORKSPACE/monitoring/alertmanager:/etc/alertmanager:ro" \
+            -v "$RUNNER_TEMP/alertmanager-secrets:/run/secrets:ro" \
+            quay.io/prometheus/alertmanager:v0.35.1@sha256:03d4e362b9948eee910802ddac55f9175b320862a2de1fdef5206c3213875a09 \
+            check-config /etc/alertmanager/alertmanager.yml
