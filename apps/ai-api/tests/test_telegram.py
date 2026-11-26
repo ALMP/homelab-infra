@@ -148,6 +148,47 @@ async def test_authorized_message_gets_answer_and_is_saved(monkeypatch, send, se
     assert saved == [("Hello", "Hi there", "model/x", None, 5)]
 
 
+async def test_mcp_summary_is_app_generated_and_not_saved_in_history(
+    monkeypatch, send, sent, saved
+):
+    history = []
+    monkeypatch.setattr(conversation, "add_turn", lambda *args: history.append(args))
+    outcome = agent.AgentOutcome(
+        completion=CompletionResult("Found it.", "model/x", None, 5),
+        prompt="Find it",
+        tool_executions=[
+            agent.ToolExecution("xerj/xerj_search", "returned"),
+            agent.ToolExecution("catalog/search", "outcome unknown"),
+        ],
+    )
+
+    await telegram.send_agent_outcome(outcome, 111, None, send)
+
+    assert sent == [
+        (
+            111,
+            (
+                "Found it.\n\nMCP tools called: xerj/xerj_search (returned), "
+                "catalog/search (outcome unknown)."
+            ),
+        )
+    ]
+    assert saved == [("Find it", "Found it.", "model/x", None, 5)]
+    assert history == [(111, None, "Find it", "Found it.")]
+
+
+async def test_mcp_summary_distinguishes_no_tool_call(send, sent, saved):
+    outcome = agent.AgentOutcome(
+        completion=CompletionResult("I cannot check.", "model/x", None, 1),
+        prompt="Check",
+        tool_executions=[],
+    )
+
+    await telegram.send_agent_outcome(outcome, 111, None, send)
+
+    assert sent == [(111, "I cannot check.\n\nMCP tools: none called.")]
+
+
 async def test_mcp_approval_requires_authorized_user_and_exact_id(monkeypatch, send, sent, saved):
     agent.pending_approvals.clear()
     state = agent.AgentRunState(

@@ -278,7 +278,10 @@ async def send_agent_outcome(
         if request is None:
             await send(chat_id, APPROVAL_LIMIT_TEXT, thread_id)
             return
-        await send(chat_id, approval_prompt(request), thread_id)
+        text = approval_prompt(request)
+        if outcome.tool_executions:
+            text += "\n\n" + tool_execution_summary(outcome)
+        await send(chat_id, text, thread_id)
         return
 
     result = outcome.completion
@@ -291,7 +294,17 @@ async def send_agent_outcome(
     )
     if result.answer:
         await asyncio.to_thread(conversation.add_turn, chat_id, thread_id, prompt, result.answer)
-    await send(chat_id, result.answer or "(empty answer)", thread_id)
+    text = result.answer or "(empty answer)"
+    if outcome.tool_executions is not None:
+        text += "\n\n" + tool_execution_summary(outcome)
+    await send(chat_id, text, thread_id)
+
+
+def tool_execution_summary(outcome: AgentOutcome) -> str:
+    if not outcome.tool_executions:
+        return "MCP tools: none called."
+    calls = ", ".join(f"{call.name} ({call.status})" for call in outcome.tool_executions)
+    return f"MCP tools called: {calls}."
 
 
 async def poll_forever() -> None:
