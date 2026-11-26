@@ -60,8 +60,10 @@ on `main` (branch protection) so only green commits get merged and deployed.
 ## CI
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and push to `main`: Ruff format and lint,
-pytest for `apps/ai-api`, and `docker compose config` validation. It runs on GitHub-hosted runners, so it uses no
-resources on the Pi.
+pytest for `apps/ai-api`, and `docker compose config` validation. Dependabot checks Docker images, GitHub Actions,
+and Python dependencies weekly and opens update pull requests. Review and merge those only after CI passes; the Pi
+deploys merged changes on its next scheduled pull. CI and Dependabot run on GitHub-hosted infrastructure, so they
+use no resources on the Pi.
 
 ## Conversation memory
 
