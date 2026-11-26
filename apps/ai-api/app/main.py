@@ -7,13 +7,16 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.routes.ai_requests import router as ai_requests_router
+from app.api.routes.mcp import router as mcp_router
 from app.core.config import settings
 from app.db.session import engine
+from app.services.mcp import mcp_manager
 from app.services.telegram import poll_forever, telegram_enabled
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    await mcp_manager.start()
     task = asyncio.create_task(poll_forever()) if telegram_enabled() else None
     try:
         yield
@@ -22,6 +25,7 @@ async def lifespan(_: FastAPI):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+        await mcp_manager.stop()
 
 
 app = FastAPI(
@@ -32,6 +36,10 @@ app = FastAPI(
 
 app.include_router(
     ai_requests_router,
+    prefix="/api/v1",
+)
+app.include_router(
+    mcp_router,
     prefix="/api/v1",
 )
 
