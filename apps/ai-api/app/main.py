@@ -10,6 +10,7 @@ from app.api.routes.ai_requests import router as ai_requests_router
 from app.api.routes.mcp import router as mcp_router
 from app.core.config import settings
 from app.db.session import engine
+from app.services.agent import pending_approvals
 from app.services.mcp import mcp_manager
 from app.services.telegram import poll_forever, telegram_enabled
 
@@ -25,6 +26,7 @@ async def lifespan(_: FastAPI):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+        pending_approvals.clear()
         await mcp_manager.stop()
 
 

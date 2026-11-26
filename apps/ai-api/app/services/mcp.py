@@ -63,6 +63,7 @@ class MCPConnectionManager:
                     title=tool.title,
                     description=tool.description,
                     input_schema=tool.input_schema,
+                    auto_approved=f"{config.name}/{tool.name}" in settings.mcp_auto_tools,
                 )
                 for tool in result.tools
             ]
@@ -119,6 +120,9 @@ class MCPConnectionManager:
 
     def list_servers(self) -> list[MCPServerRead]:
         return list(self._servers.values())
+
+    def list_tools(self) -> list[MCPToolRead]:
+        return [tool for server in self._servers.values() for tool in server.tools]
 
     async def call_tool(self, qualified_name: str, arguments: dict[str, Any]) -> Any:
         server_name = qualified_name.partition("/")[0]

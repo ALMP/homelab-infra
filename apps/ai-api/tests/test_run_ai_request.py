@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -7,6 +8,93 @@ from app.core.config import settings
 from app.services import openrouter, rate_limit
 
 RUN_URL = "/api/v1/ai-requests/run"
+
+
+def test_completion_sends_tool_call_fields(mock_openrouter):
+    install, _ = mock_openrouter
+    seen = {}
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "mcp_tool_0",
+                "description": "Search the catalog.",
+                "parameters": {"type": "object"},
+            },
+        }
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.read())
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Found it."}}]})
+
+    install(handler)
+
+    result = asyncio.run(
+        openrouter.create_completion(
+            messages=[{"role": "user", "content": "Find Dune"}],
+            tools=tools,
+            tool_choice="auto",
+            parallel_tool_calls=False,
+        )
+    )
+
+    assert result.answer == "Found it."
+    assert seen["body"]["tools"] == tools
+    assert seen["body"]["tool_choice"] == "auto"
+    assert seen["body"]["parallel_tool_calls"] is False
+
+
+def test_parse_completion_supports_tool_calls():
+    result = openrouter.parse_completion(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call-1",
+                                "type": "function",
+                                "function": {
+                                    "name": "mcp_tool_0",
+                                    "arguments": '{"query":"Dune"}',
+                                },
+                            }
+                        ],
+                    }
+                }
+            ]
+        },
+        "model/test",
+    )
+
+    assert result.answer == ""
+    assert result.tool_calls == [openrouter.ToolCall("call-1", "mcp_tool_0", {"query": "Dune"})]
+
+
+def test_parse_completion_rejects_invalid_tool_arguments():
+    with pytest.raises(openrouter.OpenRouterProviderError, match="invalid tool calls"):
+        openrouter.parse_completion(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "tool_calls": [
+                                {
+                                    "id": "call-1",
+                                    "function": {
+                                        "name": "mcp_tool_0",
+                                        "arguments": '["not", "an", "object"]',
+                                    },
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+            "model/test",
+        )
 
 
 @pytest.fixture
