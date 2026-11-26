@@ -43,6 +43,12 @@ tunnel (`ssh -L 3000:127.0.0.1:3000 <pi>`). Grafana needs `GRAFANA_ADMIN_PASSWOR
 datasource is provisioned from `monitoring/`; import community dashboards by ID in Grafana
 (Node Exporter Full: 1860, cAdvisor: 14282). Metrics are kept for 30 days.
 
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and push to `main`: Ruff format and lint,
+pytest for `apps/ai-api`, and `docker compose config` validation. It runs on GitHub-hosted runners, so it uses no
+resources on the Pi.
+
 ## Conversation memory
 
 The Telegram bot keeps the last `CONVERSATION_HISTORY_MESSAGES` (default 20, 0 disables) messages of each
