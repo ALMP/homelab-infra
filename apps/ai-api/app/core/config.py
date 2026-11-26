@@ -8,7 +8,7 @@ class Settings(BaseSettings):
 
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
-    default_ai_model: str = "anthropic/claude-haiku-5.5"
+    default_ai_model: str = "deepseek/deepseek-v4-flash"
     openrouter_timeout_seconds: float = 60.0
     openrouter_max_retries: int = 2
     openrouter_retry_backoff_seconds: float = 1.0
