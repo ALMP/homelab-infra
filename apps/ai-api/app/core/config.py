@@ -1,4 +1,46 @@
+from typing import Annotated, Literal
+
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class MCPServerBase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$")
+
+
+class MCPStdioServer(MCPServerBase):
+    transport: Literal["stdio"]
+    command: str = Field(min_length=1)
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("command")
+    @classmethod
+    def command_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("MCP stdio command must not be blank")
+        return value
+
+
+class MCPStreamableHTTPServer(MCPServerBase):
+    transport: Literal["streamable-http"]
+    url: AnyHttpUrl
+    headers: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("url")
+    @classmethod
+    def url_must_not_contain_credentials(cls, value: AnyHttpUrl) -> AnyHttpUrl:
+        if value.username or value.password:
+            raise ValueError("MCP credentials must be provided in headers, not in the URL")
+        return value
+
+
+MCPServerConfig = Annotated[
+    MCPStdioServer | MCPStreamableHTTPServer,
+    Field(discriminator="transport"),
+]
 
 
 class Settings(BaseSettings):
@@ -25,6 +67,17 @@ class Settings(BaseSettings):
 
     telegram_bot_token: str = ""
     telegram_allowed_user_id: int | None = None
+
+    mcp_servers: list[MCPServerConfig] = Field(default_factory=list, max_length=8)
+    mcp_connect_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    mcp_tool_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+
+    @model_validator(mode="after")
+    def mcp_server_names_must_be_unique(self) -> "Settings":
+        names = [server.name for server in self.mcp_servers]
+        if len(names) != len(set(names)):
+            raise ValueError("MCP server names must be unique")
+        return self
 
     model_config = SettingsConfigDict(
         env_file=".env",

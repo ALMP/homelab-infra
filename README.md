@@ -77,6 +77,24 @@ clears the current topic. The model chosen with `/model` is stored per topic in 
 without a choice use `DEFAULT_AI_MODEL` (default `deepseek/deepseek-v4-flash`). After pulling a version that adds a migration, apply it:
 `docker compose exec ai-api alembic upgrade head`.
 
+## MCP connections
+
+The AI API can connect to configured MCP servers over Streamable HTTP or stdio. With no `MCP_SERVERS`
+setting, no MCP connections or subprocesses are started. Configure up to eight servers as a JSON array
+in the private `.env` file:
+
+```dotenv
+MCP_SERVERS='[{"transport":"streamable-http","name":"example","url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer YOUR_TOKEN"}}]'
+```
+
+For stdio, set `transport` to `stdio` and provide `command`, optional `args`, and optional `env`. The
+command runs inside the `ai-api` container as its unprivileged `app` user, so it must already be installed
+there. Only environment entries explicitly listed in `env` are passed to that subprocess. Use only trusted
+MCP servers and never commit credentials. After configuring servers, restart `ai-api`; inspect connection
+status and discovered tool schemas at
+`http://127.0.0.1:8000/api/v1/mcp/servers` through a local or SSH tunnel. This phase connects and discovers
+tools only; automatic model selection and invocation are a later step.
+
 ## Project structure
 
 ```text
