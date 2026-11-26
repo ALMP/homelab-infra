@@ -76,10 +76,12 @@ async def test_read_only_allowlisted_tool_runs_without_confirmation(monkeypatch)
     assert outcome.completion.answer == "Found it."
     assert outcome.completion.cost == Decimal("0.3")
     assert outcome.completion.total_tokens == 18
+    assert outcome.tool_executions == [agent.ToolExecution("catalog/search", "returned")]
     assert calls == [("catalog/search", {"query": "Dune"})]
     assert requests[0]["tools"][0]["function"]["name"] == "mcp_tool_0"
     assert requests[0]["parallel_tool_calls"] is False
     assert any(message["role"] == "tool" for message in requests[1]["messages"])
+    assert "Do not invent an index name or prefix" in requests[0]["messages"][0]["content"]
 
 
 async def test_unapproved_tool_waits_for_one_time_telegram_approval(monkeypatch):
@@ -139,6 +141,7 @@ async def test_unapproved_tool_waits_for_one_time_telegram_approval(monkeypatch)
     completed = await agent.approve_tool_call(approved)
 
     assert completed.completion.answer == "Done."
+    assert completed.tool_executions == [agent.ToolExecution("portfolio/update", "returned")]
     assert calls == [("portfolio/update", {"symbol": "ABC"})]
 
 
@@ -203,3 +206,40 @@ async def test_unserializable_tool_result_is_not_retried(monkeypatch):
     assert outcome.completion.answer == "I couldn't verify the result."
     tool_message = next(message for message in requests[1]["messages"] if message["role"] == "tool")
     assert "whether the action completed is unknown" in tool_message["content"]
+    assert outcome.tool_executions == [agent.ToolExecution("catalog/search", "outcome unknown")]
+
+
+async def test_reported_tool_error_is_distinguished_from_a_returned_result(monkeypatch):
+    results = iter(
+        [
+            CompletionResult("", "model/test", None, 1, [tool_call()]),
+            CompletionResult("Search failed.", "model/test", None, 1),
+        ]
+    )
+
+    async def create_completion(**_kwargs):
+        return next(results)
+
+    async def call_tool(_name, _arguments):
+        return SimpleNamespace(structured_content={"error": "failed"}, content=[], is_error=True)
+
+    monkeypatch.setattr(agent.mcp_manager, "list_tools", lambda: [discovered_tool()])
+    monkeypatch.setattr(agent.mcp_manager, "call_tool", call_tool)
+    monkeypatch.setattr(agent, "create_completion", create_completion)
+    monkeypatch.setattr(agent.settings, "mcp_auto_tools", ["catalog/search"])
+
+    outcome = await agent.run_agent("Find Dune", "model/test", [])
+
+    assert outcome.tool_executions == [agent.ToolExecution("catalog/search", "reported error")]
+
+
+async def test_model_answer_without_tool_call_is_reported_as_none(monkeypatch):
+    async def create_completion(**_kwargs):
+        return CompletionResult("I cannot check.", "model/test", None, 1)
+
+    monkeypatch.setattr(agent.mcp_manager, "list_tools", lambda: [discovered_tool()])
+    monkeypatch.setattr(agent, "create_completion", create_completion)
+
+    outcome = await agent.run_agent("Find Dune", "model/test", [])
+
+    assert outcome.tool_executions == []

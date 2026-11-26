@@ -98,7 +98,9 @@ connection status and discovered tool schemas at
 discovered tools; calls outside the read-only allowlist pause for `/approve <id>` or can be cancelled with
 `/deny <id>`. The confirmation message includes the tool description and arguments. Pending approvals expire
 after ten minutes and are cleared if `ai-api` restarts. The agent may make at most three MCP calls per user
-message.
+message. When MCP tools are available, Telegram answers include an application-generated summary of tools
+called, or indicate that none were called. `returned` means the tool returned a response, not that its
+contents or the model's answer were verified. Arguments and results are not included in the summary.
 
 ### Optional XERJ search
 
