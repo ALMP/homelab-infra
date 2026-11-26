@@ -49,7 +49,7 @@ groups:
   - name: homelab-containers
     rules:
       - alert: ContainerMemoryHigh
-        expr: container_memory_working_set_bytes{name!=""} / on(id) container_spec_memory_limit_bytes{name!=""} > 0.85
+        expr: (container_memory_working_set_bytes{name!=""} / on(name) container_spec_memory_limit_bytes{name!=""} > 0.85) and on(name) (container_spec_memory_limit_bytes{name!=""} > 0)
         for: 10m
         labels:
           severity: warning
