@@ -7,6 +7,10 @@
 
 # Backups and runtime data
 backups/
+.deploy.lock
+.deploy-failed
+.deploy-disabled
+deploy.log
 *.tar
 *.tar.gz
 *.sql
