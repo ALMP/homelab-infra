@@ -68,7 +68,7 @@ resources on the Pi.
 The Telegram bot keeps the last `CONVERSATION_HISTORY_MESSAGES` (default 20, 0 disables) messages of each
 topic in the `conversation_messages` table and sends them to the model as context. `/reset` (or `/new`)
 clears the current topic. The model chosen with `/model` is stored per topic in `chat_settings`; topics
-without a choice use `DEFAULT_AI_MODEL` (default `anthropic/claude-haiku-5.5`). After pulling a version that adds a migration, apply it:
+without a choice use `DEFAULT_AI_MODEL` (default `deepseek/deepseek-v4-flash`). After pulling a version that adds a migration, apply it:
 `docker compose exec ai-api alembic upgrade head`.
 
 ## Project structure
