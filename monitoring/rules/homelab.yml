@@ -1,0 +1,58 @@
+groups:
+  - name: homelab-host
+    rules:
+      - alert: NodeExporterDown
+        expr: up{job="node"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Node exporter is not reachable
+          description: Prometheus has not scraped node-exporter successfully for 2 minutes.
+
+      - alert: HostMemoryLow
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.15
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Raspberry Pi available memory is low
+          description: Available host memory has been below 15% for 5 minutes.
+
+      - alert: RootFilesystemLow
+        expr: node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} < 0.15
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Raspberry Pi root filesystem is nearly full
+          description: Available space on the root filesystem has been below 15% for 10 minutes.
+
+      - alert: RaspberryPiTemperatureHigh
+        expr: node_thermal_zone_temp{type="cpu-thermal"} > 75
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Raspberry Pi CPU temperature is high
+          description: CPU temperature has exceeded 75 degrees Celsius for 5 minutes.
+
+      - alert: SystemLoadHigh
+        expr: node_load5 / scalar(count(node_cpu_seconds_total{mode="idle"})) > 1.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Raspberry Pi system load is high
+          description: Five-minute load has exceeded 1.5 per CPU core for 10 minutes.
+
+  - name: homelab-containers
+    rules:
+      - alert: ContainerMemoryHigh
+        expr: container_memory_working_set_bytes{name!=""} / on(id) container_spec_memory_limit_bytes{name!=""} > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Container {{ $labels.name }} is close to its memory limit
+          description: Container memory usage has exceeded 85% of its configured limit for 10 minutes.

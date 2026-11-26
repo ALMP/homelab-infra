@@ -61,8 +61,29 @@ services:
       - "127.0.0.1:9090:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/rules:/etc/prometheus/rules:ro
       - prometheus_data:/prometheus
+    depends_on:
+      - alertmanager
     mem_limit: 384m
+    logging:
+      driver: local
+
+  alertmanager:
+    image: quay.io/prometheus/alertmanager:v0.35.1@sha256:03d4e362b9948eee910802ddac55f9175b320862a2de1fdef5206c3213875a09
+    container_name: alertmanager
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ./monitoring/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    secrets:
+      - telegram_bot_token
+    mem_limit: 128m
     logging:
       driver: local
 
@@ -150,5 +171,11 @@ volumes:
     name: homelab_postgres_data
   prometheus_data:
     name: homelab_prometheus_data
+  alertmanager_data:
+    name: homelab_alertmanager_data
   grafana_data:
     name: homelab_grafana_data
+
+secrets:
+  telegram_bot_token:
+    environment: TELEGRAM_BOT_TOKEN
