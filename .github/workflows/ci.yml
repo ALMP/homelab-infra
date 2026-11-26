@@ -43,7 +43,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker compose config -q
+      - run: docker compose -f compose.yaml -f compose.xerj.yaml config -q
       - run: bash -n scripts/deploy.sh
+      - run: bash -n apps/xerj/entrypoint.sh
       - name: Validate Prometheus configuration and rules
         run: |
           docker run --rm --entrypoint=promtool -v "$GITHUB_WORKSPACE/monitoring:/etc/prometheus:ro" \

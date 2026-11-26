@@ -1,0 +1,53 @@
+services:
+  ai-api:
+    networks:
+      - default
+      - xerj_internal
+    depends_on:
+      xerj:
+        condition: service_healthy
+
+  xerj:
+    build:
+      context: ./apps/xerj
+    platform: linux/arm64
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      XERJ_MCP_TOKEN: ${XERJ_MCP_TOKEN:-}
+      XERJ_DISABLE_FEEDBACK: "true"
+      XERJ_NO_AUTOSTART: "1"
+    volumes:
+      - xerj_data:/data
+    tmpfs:
+      - /tmp
+    networks:
+      - xerj_internal
+    mem_limit: 512m
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsS -o /dev/null -H "Authorization: Bearer $${XERJ_MCP_TOKEN}"
+          -H 'Content-Type: application/json'
+          -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+          http://127.0.0.1:9330/mcp
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    logging:
+      driver: local
+
+networks:
+  xerj_internal:
+    internal: true
+
+volumes:
+  xerj_data:
+    name: homelab_xerj_data
