@@ -43,6 +43,20 @@ tunnel (`ssh -L 3000:127.0.0.1:3000 <pi>`). Grafana needs `GRAFANA_ADMIN_PASSWOR
 datasource is provisioned from `monitoring/`; import community dashboards by ID in Grafana
 (Node Exporter Full: 1860, cAdvisor: 14282). Metrics are kept for 30 days.
 
+## Auto-deploy
+
+`scripts/deploy.sh` fetches `origin/main` and, if there are new commits, fast-forwards the checkout, takes a
+database backup, runs `docker compose up -d --build`, applies Alembic migrations and posts the result to the
+Telegram Alerts topic (thread `ALERTS_THREAD_ID`, default 840013). A failed deploy is reported once and not
+retried for the same commit. Run it from cron:
+
+```cron
+*/5 * * * * /opt/homelab/scripts/deploy.sh >> /opt/homelab/deploy.log 2>&1
+```
+
+Pause auto-deploy with `touch /opt/homelab/.deploy-disabled`, resume by deleting the file. Require the CI checks
+on `main` (branch protection) so only green commits get merged and deployed.
+
 ## CI
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and push to `main`: Ruff format and lint,
