@@ -77,7 +77,6 @@ services:
     command:
       - --config.file=/etc/alertmanager/alertmanager.yml
       - --storage.path=/alertmanager
-      - --web.enable-lifecycle
     ports:
       - "127.0.0.1:9093:9093"
     volumes:

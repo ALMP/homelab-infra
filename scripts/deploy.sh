@@ -49,7 +49,7 @@ docker compose up -d --build --remove-orphans || fail "docker compose up"
 docker compose exec -T prometheus promtool check config /etc/prometheus/prometheus.yml || fail "Prometheus config validation"
 docker compose exec -T alertmanager amtool check-config /etc/alertmanager/alertmanager.yml || fail "Alertmanager config validation"
 curl -fsS -o /dev/null -X POST http://127.0.0.1:9090/-/reload || fail "Prometheus config reload"
-curl -fsS -o /dev/null -X POST http://127.0.0.1:9093/-/reload || fail "Alertmanager config reload"
+docker compose restart alertmanager || fail "Alertmanager config reload"
 docker compose exec -T ai-api alembic upgrade head || fail "alembic upgrade"
 
 sleep 10
