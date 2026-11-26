@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
@@ -32,11 +33,19 @@ class OpenRouterProviderError(OpenRouterError):
 
 
 @dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass(frozen=True)
 class CompletionResult:
     answer: str
     model: str
     cost: Decimal | None
     total_tokens: int | None
+    tool_calls: list[ToolCall] | None = None
 
 
 def _parse_cost(usage: dict[str, Any]) -> Decimal | None:
@@ -56,11 +65,44 @@ def _parse_tokens(usage: dict[str, Any]) -> int | None:
 
 def parse_completion(payload: Any, requested_model: str) -> CompletionResult:
     try:
-        content = payload["choices"][0]["message"]["content"]
+        message = payload["choices"][0]["message"]
     except (KeyError, IndexError, TypeError) as exc:
         raise OpenRouterProviderError("Unexpected response format from provider") from exc
+    if not isinstance(message, dict):
+        raise OpenRouterProviderError("Unexpected response format from provider")
 
-    if not isinstance(content, str):
+    raw_tool_calls = message.get("tool_calls", [])
+    if not isinstance(raw_tool_calls, list):
+        raise OpenRouterProviderError("Provider returned invalid tool calls")
+
+    tool_calls = []
+    for raw_tool_call in raw_tool_calls:
+        try:
+            call_id = raw_tool_call["id"]
+            function = raw_tool_call["function"]
+            name = function["name"]
+            raw_arguments = function.get("arguments", "{}")
+            arguments = (
+                json.loads(raw_arguments) if isinstance(raw_arguments, str) else raw_arguments
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise OpenRouterProviderError("Provider returned invalid tool calls") from exc
+        if (
+            not isinstance(call_id, str)
+            or not call_id
+            or not isinstance(name, str)
+            or not name
+            or not isinstance(arguments, dict)
+        ):
+            raise OpenRouterProviderError("Provider returned invalid tool calls")
+        tool_calls.append(ToolCall(id=call_id, name=name, arguments=arguments))
+
+    content = message.get("content")
+    if content is None and tool_calls:
+        answer = ""
+    elif isinstance(content, str):
+        answer = content
+    else:
         raise OpenRouterProviderError("Provider returned an empty or non-text answer")
 
     usage = payload.get("usage")
@@ -69,10 +111,11 @@ def parse_completion(payload: Any, requested_model: str) -> CompletionResult:
 
     model = payload.get("model")
     return CompletionResult(
-        answer=content,
+        answer=answer,
         model=model if isinstance(model, str) and model else requested_model,
         cost=_parse_cost(usage),
         total_tokens=_parse_tokens(usage),
+        tool_calls=tool_calls or None,
     )
 
 
@@ -144,21 +187,42 @@ async def _post_with_retries(body: dict[str, Any], headers: dict[str, str]) -> h
 
 
 async def create_completion(
-    prompt: str,
+    prompt: str | None = None,
     model: str | None = None,
     temperature: float | None = None,
     max_tokens: int | None = None,
-    history: list[dict[str, str]] | None = None,
+    history: list[dict[str, Any]] | None = None,
+    messages: list[dict[str, Any]] | None = None,
+    tools: list[dict[str, Any]] | None = None,
+    tool_choice: str | dict[str, Any] | None = None,
+    parallel_tool_calls: bool | None = None,
 ) -> CompletionResult:
     if not settings.openrouter_api_key:
         raise OpenRouterConfigError("OpenRouter API key is not configured")
 
     selected_model = model or settings.default_ai_model
-    messages = [*(history or []), {"role": "user", "content": prompt}]
+    if messages is None:
+        if prompt is None:
+            raise OpenRouterProviderError("A prompt or message list is required")
+        request_messages = [*(history or []), {"role": "user", "content": prompt}]
+    else:
+        request_messages = [dict(message) for message in messages]
     context = build_context_message()
     if context:
-        messages.insert(0, {"role": "system", "content": context})
-    body: dict[str, Any] = {"model": selected_model, "messages": messages}
+        if request_messages and request_messages[0].get("role") == "system":
+            system_content = request_messages[0].get("content")
+            request_messages[0] = {
+                "role": "system",
+                "content": f"{context}\n\n{system_content}" if system_content else context,
+            }
+        else:
+            request_messages.insert(0, {"role": "system", "content": context})
+    body: dict[str, Any] = {"model": selected_model, "messages": request_messages}
+    if tools:
+        body["tools"] = tools
+        body["tool_choice"] = tool_choice or "auto"
+        if parallel_tool_calls is not None:
+            body["parallel_tool_calls"] = parallel_tool_calls
     if temperature is not None:
         body["temperature"] = temperature
     if max_tokens is not None:

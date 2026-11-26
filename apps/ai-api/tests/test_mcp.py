@@ -74,6 +74,7 @@ async def test_manager_discovers_tools_and_calls_them(monkeypatch):
     config = MCPStdioServer(transport="stdio", name="calc", command="not-run")
     manager = mcp_service.MCPConnectionManager()
     monkeypatch.setattr(mcp_service.settings, "mcp_servers", [config])
+    monkeypatch.setattr(mcp_service.settings, "mcp_auto_tools", ["calc/add"])
 
     async def open_in_memory(_config):
         stack = AsyncExitStack()
@@ -89,6 +90,7 @@ async def test_manager_discovers_tools_and_calls_them(monkeypatch):
     assert len(servers) == 1
     assert servers[0].connected is True
     assert servers[0].tools[0].name == "calc/add"
+    assert servers[0].tools[0].auto_approved is True
     assert servers[0].tools[0].input_schema["required"] == ["a", "b"]
 
     result = await manager.call_tool("calc/add", {"a": 2, "b": 3})

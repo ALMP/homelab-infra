@@ -11,6 +11,15 @@ from app.core.config import settings
 from app.db.models import AIRequest
 from app.db.session import SessionLocal
 from app.services import chat_settings, conversation
+from app.services.agent import (
+    AgentFinalizationError,
+    AgentOutcome,
+    approval_prompt,
+    approve_tool_call,
+    pending_approvals,
+    run_agent,
+)
+from app.services.mcp import mcp_manager
 from app.services.openrouter import (
     OpenRouterConfigError,
     OpenRouterError,
@@ -33,6 +42,15 @@ ERROR_TEXT = "Sorry, the model request failed. Try again later."
 TIMEOUT_TEXT = "The model took too long to respond."
 RATE_LIMIT_TEXT = "Too many requests. Try again in {seconds} s."
 RESET_TEXT = "Context of this topic cleared."
+APPROVAL_USAGE_TEXT = "Use /approve <id> or /deny <id>."
+NO_PENDING_APPROVAL_TEXT = "No matching pending action; it may have expired."
+PENDING_ACTION_TEXT = "Resolve the pending MCP action with /approve <id> or /deny <id> first."
+APPROVAL_LIMIT_TEXT = "Too many pending approvals. Resolve one before requesting another."
+APPROVAL_ACCEPTED_TEXT = "Approval accepted. Executing the MCP tool."
+ACTION_CANCELLED_TEXT = "Cancelled. The MCP tool was not executed."
+TOOL_FINALIZATION_ERROR_TEXT = (
+    "A tool ran, but I couldn't produce the final answer. Check the tool result before retrying."
+)
 
 SendFunc = Callable[[int, str, int | None], Awaitable[None]]
 TypingFunc = Callable[[int, int | None], Awaitable[None]]
@@ -172,6 +190,52 @@ async def handle_update(
         await send(chat_id, RESET_TEXT, thread_id)
         return
 
+    approval_key = (chat_id, thread_id)
+    if command == "/approve" or command.startswith("/approve@"):
+        approval_id = argument.strip()
+        if not approval_id:
+            await send(chat_id, APPROVAL_USAGE_TEXT, thread_id)
+            return
+        wait = completion_limiter.check("telegram")
+        if wait > 0:
+            await send(chat_id, RATE_LIMIT_TEXT.format(seconds=math.ceil(wait)), thread_id)
+            return
+        request = pending_approvals.take(approval_key, approval_id)
+        if request is None:
+            await send(chat_id, NO_PENDING_APPROVAL_TEXT, thread_id)
+            return
+        await send(chat_id, APPROVAL_ACCEPTED_TEXT, thread_id)
+        try:
+            async with keep_typing(typing, chat_id, thread_id):
+                outcome = await approve_tool_call(request)
+        except AgentFinalizationError:
+            await send(chat_id, TOOL_FINALIZATION_ERROR_TEXT, thread_id)
+            return
+        except OpenRouterTimeoutError:
+            await send(chat_id, TOOL_FINALIZATION_ERROR_TEXT, thread_id)
+            return
+        except OpenRouterError:
+            await send(chat_id, TOOL_FINALIZATION_ERROR_TEXT, thread_id)
+            return
+        await send_agent_outcome(outcome, chat_id, thread_id, send)
+        return
+
+    if command == "/deny" or command.startswith("/deny@"):
+        approval_id = argument.strip()
+        if not approval_id:
+            await send(chat_id, APPROVAL_USAGE_TEXT, thread_id)
+            return
+        request = pending_approvals.take(approval_key, approval_id)
+        if request is None:
+            await send(chat_id, NO_PENDING_APPROVAL_TEXT, thread_id)
+            return
+        await send(chat_id, ACTION_CANCELLED_TEXT, thread_id)
+        return
+
+    if pending_approvals.has_pending(approval_key):
+        await send(chat_id, PENDING_ACTION_TEXT, thread_id)
+        return
+
     wait = completion_limiter.check("telegram")
     if wait > 0:
         await send(chat_id, RATE_LIMIT_TEXT.format(seconds=math.ceil(wait)), thread_id)
@@ -181,9 +245,16 @@ async def handle_update(
         async with keep_typing(typing, chat_id, thread_id):
             history = await asyncio.to_thread(conversation.get_history, chat_id, thread_id)
             model = await asyncio.to_thread(chat_settings.get_model, chat_id, thread_id)
-            result = await create_completion(prompt=text, model=model, history=history)
+            if mcp_manager.list_tools():
+                outcome = await run_agent(prompt=text, model=model, history=history)
+            else:
+                result = await create_completion(prompt=text, model=model, history=history)
+                outcome = AgentOutcome(completion=result, prompt=text)
     except OpenRouterTimeoutError:
         await send(chat_id, TIMEOUT_TEXT, thread_id)
+        return
+    except AgentFinalizationError:
+        await send(chat_id, TOOL_FINALIZATION_ERROR_TEXT, thread_id)
         return
     except OpenRouterConfigError:
         logger.error("OpenRouter is not configured")
@@ -193,11 +264,33 @@ async def handle_update(
         await send(chat_id, ERROR_TEXT, thread_id)
         return
 
+    await send_agent_outcome(outcome, chat_id, thread_id, send)
+
+
+async def send_agent_outcome(
+    outcome: AgentOutcome,
+    chat_id: int,
+    thread_id: int | None,
+    send: SendFunc,
+) -> None:
+    if outcome.approval is not None:
+        request = pending_approvals.create((chat_id, thread_id), outcome.approval)
+        if request is None:
+            await send(chat_id, APPROVAL_LIMIT_TEXT, thread_id)
+            return
+        await send(chat_id, approval_prompt(request), thread_id)
+        return
+
+    result = outcome.completion
+    if result is None:
+        await send(chat_id, ERROR_TEXT, thread_id)
+        return
+    prompt = outcome.prompt or ""
     await asyncio.to_thread(
-        save_request, text, result.answer, result.model, result.cost, result.total_tokens
+        save_request, prompt, result.answer, result.model, result.cost, result.total_tokens
     )
     if result.answer:
-        await asyncio.to_thread(conversation.add_turn, chat_id, thread_id, text, result.answer)
+        await asyncio.to_thread(conversation.add_turn, chat_id, thread_id, prompt, result.answer)
     await send(chat_id, result.answer or "(empty answer)", thread_id)
 
 

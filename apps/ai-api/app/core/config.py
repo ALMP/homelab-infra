@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     telegram_allowed_user_id: int | None = None
 
     mcp_servers: list[MCPServerConfig] = Field(default_factory=list, max_length=8)
+    mcp_auto_tools: list[str] = Field(default_factory=list, max_length=32)
     mcp_connect_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
     mcp_tool_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
 
@@ -77,6 +78,8 @@ class Settings(BaseSettings):
         names = [server.name for server in self.mcp_servers]
         if len(names) != len(set(names)):
             raise ValueError("MCP server names must be unique")
+        if len(self.mcp_auto_tools) != len(set(self.mcp_auto_tools)):
+            raise ValueError("MCP automatic tool names must be unique")
         return self
 
     model_config = SettingsConfigDict(

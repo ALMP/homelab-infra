@@ -157,6 +157,7 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_ALLOWED_USER_ID: ${TELEGRAM_ALLOWED_USER_ID:-}
       MCP_SERVERS: "${MCP_SERVERS:-[]}"
+      MCP_AUTO_TOOLS: "${MCP_AUTO_TOOLS:-[]}"
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:

@@ -2,8 +2,8 @@ import asyncio
 
 import pytest
 
-from app.services import chat_settings, conversation, telegram
-from app.services.openrouter import CompletionResult, OpenRouterProviderError
+from app.services import agent, chat_settings, conversation, telegram
+from app.services.openrouter import CompletionResult, OpenRouterProviderError, ToolCall
 
 ALLOWED = 111
 
@@ -146,6 +146,92 @@ async def test_authorized_message_gets_answer_and_is_saved(monkeypatch, send, se
 
     assert sent == [(111, "Hi there")]
     assert saved == [("Hello", "Hi there", "model/x", None, 5)]
+
+
+async def test_mcp_approval_requires_authorized_user_and_exact_id(monkeypatch, send, sent, saved):
+    agent.pending_approvals.clear()
+    state = agent.AgentRunState(
+        prompt="update portfolio",
+        model="model/x",
+        messages=[],
+        tools=[],
+        tool_names={},
+        tool_descriptions={},
+    )
+    pending = agent.PendingToolApproval(
+        state=state,
+        call=ToolCall("call-1", "mcp_tool_0", {"symbol": "ABC"}),
+        qualified_name="portfolio/update",
+        description="Update the portfolio.",
+    )
+    request = agent.pending_approvals.create((111, None), pending)
+    assert request is not None
+    executed = []
+
+    async def approve(request):
+        executed.append(request.qualified_name)
+        return agent.AgentOutcome(
+            completion=CompletionResult("Updated.", "model/x", None, 2),
+            prompt=request.state.prompt,
+        )
+
+    monkeypatch.setattr(telegram, "approve_tool_call", approve)
+    completion(monkeypatch, error=AssertionError("a pending action must block new prompts"))
+
+    await telegram.handle_update(make_update(999, f"/approve {request.approval_id}"), send, ALLOWED)
+    await telegram.handle_update(make_update(ALLOWED, "/approve wrong"), send, ALLOWED)
+    await telegram.handle_update(make_update(ALLOWED, "another request"), send, ALLOWED)
+
+    assert executed == []
+    assert agent.pending_approvals.has_pending((111, None))
+    assert sent[-2:] == [
+        (111, telegram.NO_PENDING_APPROVAL_TEXT),
+        (111, telegram.PENDING_ACTION_TEXT),
+    ]
+
+    await telegram.handle_update(
+        make_update(ALLOWED, f"/approve {request.approval_id}"), send, ALLOWED
+    )
+
+    assert executed == ["portfolio/update"]
+    assert sent[-2:] == [(111, telegram.APPROVAL_ACCEPTED_TEXT), (111, "Updated.")]
+    assert saved == [("update portfolio", "Updated.", "model/x", None, 2)]
+    assert not agent.pending_approvals.has_pending((111, None))
+    agent.pending_approvals.clear()
+
+
+async def test_deny_command_never_executes_pending_tool(monkeypatch, send, sent, saved):
+    agent.pending_approvals.clear()
+    state = agent.AgentRunState(
+        prompt="update portfolio",
+        model="model/x",
+        messages=[],
+        tools=[],
+        tool_names={},
+        tool_descriptions={},
+    )
+    pending = agent.PendingToolApproval(
+        state=state,
+        call=ToolCall("call-1", "mcp_tool_0", {"symbol": "ABC"}),
+        qualified_name="portfolio/update",
+        description="Update the portfolio.",
+    )
+    request = agent.pending_approvals.create((111, None), pending)
+    assert request is not None
+    monkeypatch.setattr(
+        telegram,
+        "approve_tool_call",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("denied tool must not run")),
+    )
+
+    await telegram.handle_update(
+        make_update(ALLOWED, f"/deny {request.approval_id}"), send, ALLOWED
+    )
+
+    assert sent == [(111, telegram.ACTION_CANCELLED_TEXT)]
+    assert saved == []
+    assert not agent.pending_approvals.has_pending((111, None))
+    agent.pending_approvals.clear()
 
 
 async def test_unauthorized_user_is_ignored(monkeypatch, send, sent, saved):

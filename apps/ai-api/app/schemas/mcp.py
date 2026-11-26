@@ -12,6 +12,7 @@ class MCPToolRead(BaseModel):
     title: str | None = None
     description: str | None = None
     input_schema: dict[str, Any]
+    auto_approved: bool = False
 
 
 class MCPServerRead(BaseModel):
