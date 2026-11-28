@@ -21,7 +21,7 @@ jobs:
     env:
       DATABASE_URL: "sqlite:///:memory:"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -41,7 +41,7 @@ jobs:
       GRAFANA_ADMIN_PASSWORD: ci
       TELEGRAM_BOT_TOKEN: ci
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker compose config -q
       - run: docker compose -f compose.yaml -f compose.xerj.yaml config -q
       - run: bash -n scripts/deploy.sh
