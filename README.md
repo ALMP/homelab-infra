@@ -122,9 +122,11 @@ MCP_SERVERS='[{"transport":"streamable-http","name":"example","url":"https://mcp
 For stdio, set `transport` to `stdio` and provide `command`, optional `args`, and optional `env`. The
 command runs inside the `ai-api` container as its unprivileged `app` user, so it must already be installed
 there. Only environment entries explicitly listed in `env` are passed to that subprocess. Use only trusted
-MCP servers and never commit credentials. All discovered tools require approval by default. To automatically
-run a tool, add its fully qualified name to `MCP_AUTO_TOOLS` only after verifying that it is read-only, for
-example `MCP_AUTO_TOOLS='["catalog/search"]'`. After configuring servers, restart `ai-api`; inspect
+MCP servers and never commit credentials. Before running MCP tools, the agent shows its proposed plan and
+waits for `/approve <id>`; `/deny <id>` cancels it. After plan approval, tools still require their own
+confirmation unless explicitly allowlisted. Add a tool's fully qualified name to `MCP_AUTO_TOOLS` only after
+verifying that it is read-only, for example `MCP_AUTO_TOOLS='["catalog/search"]'`. After configuring
+servers, restart `ai-api`; inspect
 connection status and discovered tool schemas at
 `http://127.0.0.1:8000/api/v1/mcp/servers` through a local or SSH tunnel. The Telegram agent can select
 discovered tools; calls outside the read-only allowlist pause for `/approve <id>` or can be cancelled with
