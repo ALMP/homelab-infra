@@ -28,8 +28,8 @@ jobs:
           cache: pip
           cache-dependency-path: apps/ai-api/pyproject.toml
       - run: pip install -e ".[dev]"
-      - run: ruff format --check app tests migrations ../scripts/check-openrouter-credits.py
-      - run: ruff check . ../scripts/check-openrouter-credits.py
+      - run: ruff format --check app tests migrations ../../scripts/check-openrouter-credits.py
+      - run: ruff check . ../../scripts/check-openrouter-credits.py
       - run: python -m pytest -q
 
   compose:
