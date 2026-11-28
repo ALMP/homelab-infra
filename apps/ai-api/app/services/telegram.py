@@ -1,12 +1,13 @@
 import asyncio
 import html
+import json
 import logging
 import math
 import re
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from html.parser import HTMLParser
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -20,6 +21,7 @@ from app.services.agent import (
     AgentFinalizationError,
     AgentOutcome,
     PlanApprovalRequest,
+    ToolExecution,
     approval_prompt,
     approve_plan,
     approve_tool_call,
@@ -62,6 +64,8 @@ TOOL_FINALIZATION_ERROR_TEXT = (
 )
 
 SendFunc = Callable[[int, str, int | None], Awaitable[None]]
+FeedbackSendFunc = Callable[[int, str, int | None, int], Awaitable[None]]
+CallbackAnswerFunc = Callable[[str, str | None], Awaitable[None]]
 TypingFunc = Callable[[int, int | None], Awaitable[None]]
 TYPING_REFRESH_SECONDS = 4.0
 MARKDOWN = MarkdownIt("default", {"html": False, "linkify": False, "typographer": False})
@@ -184,11 +188,18 @@ def format_telegram_html(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "".join(parser.parts)).strip()
 
 
-def telegram_message_payload(text: str, thread_id: int | None = None) -> dict[str, Any]:
-    return with_thread(
+def telegram_message_payload(
+    text: str,
+    thread_id: int | None = None,
+    reply_markup: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload = with_thread(
         {"text": format_telegram_html(text), "parse_mode": "HTML"},
         thread_id,
     )
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup
+    return payload
 
 
 @asynccontextmanager
@@ -215,18 +226,51 @@ async def keep_typing(typing: TypingFunc | None, chat_id: int, thread_id: int | 
             await task
 
 
-def save_request(prompt: str, answer: str, model: str, cost, total_tokens) -> None:
+def save_request(
+    prompt: str,
+    answer: str,
+    model: str,
+    cost,
+    total_tokens,
+    tool_executions: list[ToolExecution] | None = None,
+) -> int:
     with SessionLocal() as db:
-        db.add(
-            AIRequest(
-                prompt=prompt,
-                answer=answer,
-                model=model,
-                cost=cost,
-                total_tokens=total_tokens,
-            )
+        request = AIRequest(
+            prompt=prompt,
+            answer=answer,
+            model=model,
+            cost=cost,
+            total_tokens=total_tokens,
+            tool_executions=[
+                {"name": execution.name, "status": execution.status}
+                for execution in tool_executions or []
+            ],
         )
+        db.add(request)
+        db.flush()
         db.commit()
+        return request.id
+
+
+def save_feedback(request_id: int, rating: Literal["good", "bad"]) -> bool:
+    with SessionLocal() as db:
+        request = db.get(AIRequest, request_id)
+        if request is None:
+            return False
+        request.quality_rating = rating
+        db.commit()
+        return True
+
+
+def feedback_reply_markup(request_id: int) -> dict[str, Any]:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "👍", "callback_data": f"feedback:{request_id}:good"},
+                {"text": "👎", "callback_data": f"feedback:{request_id}:bad"},
+            ]
+        ]
+    }
 
 
 MODEL_PRESETS = [
@@ -289,7 +333,14 @@ async def handle_update(
     send: SendFunc,
     allowed_user_id: int,
     typing: TypingFunc | None = None,
+    send_feedback: FeedbackSendFunc | None = None,
+    answer_callback: CallbackAnswerFunc | None = None,
 ) -> None:
+    callback_query = update.get("callback_query")
+    if isinstance(callback_query, dict):
+        await handle_feedback_callback(callback_query, allowed_user_id, answer_callback)
+        return
+
     message = update.get("message")
     if not isinstance(message, dict):
         return
@@ -354,7 +405,7 @@ async def handle_update(
         except OpenRouterError:
             await send(chat_id, TOOL_FINALIZATION_ERROR_TEXT, thread_id)
             return
-        await send_agent_outcome(outcome, chat_id, thread_id, send)
+        await send_agent_outcome(outcome, chat_id, thread_id, send, send_feedback)
         return
 
     if command == "/deny" or command.startswith("/deny@"):
@@ -401,7 +452,7 @@ async def handle_update(
         await send(chat_id, ERROR_TEXT, thread_id)
         return
 
-    await send_agent_outcome(outcome, chat_id, thread_id, send)
+    await send_agent_outcome(outcome, chat_id, thread_id, send, send_feedback)
 
 
 async def send_agent_outcome(
@@ -409,6 +460,7 @@ async def send_agent_outcome(
     chat_id: int,
     thread_id: int | None,
     send: SendFunc,
+    send_feedback: FeedbackSendFunc | None = None,
 ) -> None:
     if outcome.approval is not None:
         request = pending_approvals.create((chat_id, thread_id), outcome.approval)
@@ -426,15 +478,61 @@ async def send_agent_outcome(
         await send(chat_id, ERROR_TEXT, thread_id)
         return
     prompt = outcome.prompt or ""
-    await asyncio.to_thread(
-        save_request, prompt, result.answer, result.model, result.cost, result.total_tokens
+    save_kwargs: dict[str, list[ToolExecution]] = {}
+    if outcome.tool_executions is not None:
+        save_kwargs["tool_executions"] = outcome.tool_executions
+    request_id = await asyncio.to_thread(
+        save_request,
+        prompt,
+        result.answer,
+        result.model,
+        result.cost,
+        result.total_tokens,
+        **save_kwargs,
     )
     if result.answer:
         await asyncio.to_thread(conversation.add_turn, chat_id, thread_id, prompt, result.answer)
     text = result.answer or "(empty answer)"
     if outcome.tool_executions is not None:
         text += "\n\n" + tool_execution_summary(outcome)
-    await send(chat_id, text, thread_id)
+    if send_feedback is None:
+        await send(chat_id, text, thread_id)
+    else:
+        await send_feedback(chat_id, text, thread_id, request_id)
+
+
+async def handle_feedback_callback(
+    callback_query: dict[str, Any],
+    allowed_user_id: int,
+    answer_callback: CallbackAnswerFunc | None,
+) -> None:
+    callback_id = callback_query.get("id")
+    if not isinstance(callback_id, str):
+        return
+
+    sender = callback_query.get("from")
+    if not isinstance(sender, dict) or sender.get("id") != allowed_user_id:
+        logger.warning("Ignored Telegram feedback from unauthorized user")
+        if answer_callback is not None:
+            await answer_callback(callback_id, "Not authorized.")
+        return
+
+    callback_data = callback_query.get("data")
+    match = (
+        re.fullmatch(r"feedback:(\d{1,20}):(good|bad)", callback_data)
+        if isinstance(callback_data, str)
+        else None
+    )
+    if match is None:
+        if answer_callback is not None:
+            await answer_callback(callback_id, "Invalid feedback button.")
+        return
+
+    rating: Literal["good", "bad"] = "good" if match.group(2) == "good" else "bad"
+    saved = await asyncio.to_thread(save_feedback, int(match.group(1)), rating)
+    if answer_callback is not None:
+        message = "Thanks for your feedback." if saved else "This answer is no longer available."
+        await answer_callback(callback_id, message)
 
 
 def tool_execution_summary(outcome: AgentOutcome) -> str:
@@ -453,15 +551,48 @@ async def poll_forever() -> None:
 
     async with httpx.AsyncClient(timeout=POLL_TIMEOUT_SECONDS + 10) as client:
 
-        async def send(chat_id: int, text: str, thread_id: int | None) -> None:
-            for part in split_message(text):
+        async def send_parts(
+            chat_id: int,
+            text: str,
+            thread_id: int | None,
+            reply_markup: dict[str, Any] | None = None,
+        ) -> None:
+            parts = split_message(text)
+            for index, part in enumerate(parts):
+                payload = {
+                    "chat_id": chat_id,
+                    **telegram_message_payload(
+                        part,
+                        thread_id,
+                        reply_markup if index == len(parts) - 1 else None,
+                    ),
+                }
                 await client.post(
                     f"{base_url}/sendMessage",
-                    json={
-                        "chat_id": chat_id,
-                        **telegram_message_payload(part, thread_id),
-                    },
+                    json=payload,
                 )
+
+        async def send(chat_id: int, text: str, thread_id: int | None) -> None:
+            await send_parts(chat_id, text, thread_id)
+
+        async def send_feedback(
+            chat_id: int,
+            text: str,
+            thread_id: int | None,
+            request_id: int,
+        ) -> None:
+            await send_parts(
+                chat_id,
+                text,
+                thread_id,
+                feedback_reply_markup(request_id),
+            )
+
+        async def answer_callback(callback_query_id: str, text: str | None) -> None:
+            payload: dict[str, Any] = {"callback_query_id": callback_query_id}
+            if text is not None:
+                payload["text"] = text
+            await client.post(f"{base_url}/answerCallbackQuery", json=payload)
 
         async def typing(chat_id: int, thread_id: int | None) -> None:
             await client.post(
@@ -472,7 +603,10 @@ async def poll_forever() -> None:
         logger.info("Telegram polling started")
         while True:
             try:
-                params: dict[str, Any] = {"timeout": POLL_TIMEOUT_SECONDS}
+                params: dict[str, Any] = {
+                    "timeout": POLL_TIMEOUT_SECONDS,
+                    "allowed_updates": json.dumps(["message", "callback_query"]),
+                }
                 if offset is not None:
                     params["offset"] = offset
                 response = await client.get(f"{base_url}/getUpdates", params=params)
@@ -489,7 +623,14 @@ async def poll_forever() -> None:
             for update in updates:
                 offset = update["update_id"] + 1
                 try:
-                    await handle_update(update, send, allowed_user_id, typing)
+                    await handle_update(
+                        update,
+                        send,
+                        allowed_user_id,
+                        typing,
+                        send_feedback,
+                        answer_callback,
+                    )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Telegram update handling failed: %s", type(exc).__name__)
 

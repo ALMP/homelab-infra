@@ -1,7 +1,11 @@
 import asyncio
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
+from app.db.models import AIRequest
 from app.services import agent, chat_settings, conversation, telegram
 from app.services.openrouter import CompletionResult, OpenRouterProviderError, ToolCall
 
@@ -42,7 +46,13 @@ def send(sent):
 @pytest.fixture
 def saved(monkeypatch):
     rows = []
-    monkeypatch.setattr(telegram, "save_request", lambda *args: rows.append(args))
+
+    def save(*args, **kwargs):
+        extra = (kwargs["tool_executions"],) if "tool_executions" in kwargs else ()
+        rows.append(args + extra)
+        return 1
+
+    monkeypatch.setattr(telegram, "save_request", save)
     return rows
 
 
@@ -111,6 +121,23 @@ def test_telegram_payload_sets_html_and_preserves_topic():
         "text": "<b>Hello</b>",
         "parse_mode": "HTML",
         "message_thread_id": 7,
+    }
+
+
+def test_telegram_payload_can_attach_feedback_buttons():
+    markup = telegram.feedback_reply_markup(42)
+
+    assert telegram.telegram_message_payload("Answer", reply_markup=markup) == {
+        "text": "Answer",
+        "parse_mode": "HTML",
+        "reply_markup": {
+            "inline_keyboard": [
+                [
+                    {"text": "👍", "callback_data": "feedback:42:good"},
+                    {"text": "👎", "callback_data": "feedback:42:bad"},
+                ]
+            ]
+        },
     }
 
 
@@ -210,8 +237,123 @@ async def test_mcp_summary_is_app_generated_and_not_saved_in_history(
             ),
         )
     ]
-    assert saved == [("Find it", "Found it.", "model/x", None, 5)]
+    assert saved == [
+        (
+            "Find it",
+            "Found it.",
+            "model/x",
+            None,
+            5,
+            [
+                agent.ToolExecution("xerj/xerj_search", "returned"),
+                agent.ToolExecution("catalog/search", "outcome unknown"),
+            ],
+        )
+    ]
     assert history == [(111, None, "Find it", "Found it.")]
+
+
+def test_request_and_feedback_persist_safe_action_metadata(monkeypatch):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    AIRequest.__table__.create(bind=engine)
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    monkeypatch.setattr(telegram, "SessionLocal", factory)
+
+    request_id = telegram.save_request(
+        "Search",
+        "Found it.",
+        "model/x",
+        None,
+        3,
+        [
+            agent.ToolExecution("catalog/search", "returned"),
+            agent.ToolExecution("portfolio/update", "outcome unknown"),
+        ],
+    )
+
+    with factory() as db:
+        request = db.get(AIRequest, request_id)
+        assert request is not None
+        assert request.tool_executions == [
+            {"name": "catalog/search", "status": "returned"},
+            {"name": "portfolio/update", "status": "outcome unknown"},
+        ]
+        assert request.quality_rating is None
+
+    assert telegram.save_feedback(request_id, "good")
+    assert not telegram.save_feedback(request_id + 1, "bad")
+    with factory() as db:
+        request = db.get(AIRequest, request_id)
+        assert request is not None
+        assert request.quality_rating == "good"
+    engine.dispose()
+
+
+async def test_final_answer_uses_feedback_sender(monkeypatch, send, saved):
+    outcome = agent.AgentOutcome(
+        completion=CompletionResult("Answer", "model/x", None, 3),
+        prompt="Question",
+    )
+    feedback = []
+
+    async def send_feedback(chat_id, text, thread_id, request_id):
+        feedback.append((chat_id, text, thread_id, request_id))
+
+    await telegram.send_agent_outcome(outcome, 111, 7, send, send_feedback)
+
+    assert feedback == [(111, "Answer", 7, 1)]
+    assert saved == [("Question", "Answer", "model/x", None, 3)]
+
+
+async def test_feedback_callback_updates_only_for_authorized_user(monkeypatch, send):
+    updates = []
+    answers = []
+
+    def save_feedback(request_id, rating):
+        updates.append((request_id, rating))
+        return True
+
+    async def answer_callback(callback_id, text):
+        answers.append((callback_id, text))
+
+    monkeypatch.setattr(telegram, "save_feedback", save_feedback)
+
+    await telegram.handle_update(
+        {
+            "update_id": 2,
+            "callback_query": {
+                "id": "callback-1",
+                "from": {"id": ALLOWED},
+                "data": "feedback:42:good",
+            },
+        },
+        send,
+        ALLOWED,
+        answer_callback=answer_callback,
+    )
+    await telegram.handle_update(
+        {
+            "update_id": 3,
+            "callback_query": {
+                "id": "callback-2",
+                "from": {"id": 999},
+                "data": "feedback:43:bad",
+            },
+        },
+        send,
+        ALLOWED,
+        answer_callback=answer_callback,
+    )
+
+    assert updates == [(42, "good")]
+    assert answers == [
+        ("callback-1", "Thanks for your feedback."),
+        ("callback-2", "Not authorized."),
+    ]
 
 
 async def test_mcp_summary_distinguishes_no_tool_call(send, sent, saved):

@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import DateTime, Integer, Numeric, String, Text, func
+from sqlalchemy import JSON, DateTime, Integer, Numeric, String, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -37,6 +37,18 @@ class AIRequest(Base):
 
     total_tokens: Mapped[int | None] = mapped_column(
         Integer,
+        nullable=True,
+    )
+
+    tool_executions: Mapped[list[dict[str, str]]] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'"),
+    )
+
+    quality_rating: Mapped[str | None] = mapped_column(
+        String(4),
         nullable=True,
     )
 

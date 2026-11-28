@@ -1,7 +1,13 @@
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+
+class ToolExecutionRead(BaseModel):
+    name: str
+    status: Literal["returned", "reported error", "outcome unknown"]
 
 
 class AIRequestCreate(BaseModel):
@@ -21,6 +27,8 @@ class AIRequestRead(BaseModel):
     model: str
     cost: Decimal | None
     total_tokens: int | None
+    tool_executions: list[ToolExecutionRead]
+    quality_rating: Literal["good", "bad"] | None
     created_at: datetime
 
 
