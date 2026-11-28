@@ -19,7 +19,9 @@ from app.services import chat_settings, conversation
 from app.services.agent import (
     AgentFinalizationError,
     AgentOutcome,
+    PlanApprovalRequest,
     approval_prompt,
+    approve_plan,
     approve_tool_call,
     pending_approvals,
     run_agent,
@@ -48,11 +50,13 @@ TIMEOUT_TEXT = "The model took too long to respond."
 RATE_LIMIT_TEXT = "Too many requests. Try again in {seconds} s."
 RESET_TEXT = "Context of this topic cleared."
 APPROVAL_USAGE_TEXT = "Use /approve <id> or /deny <id>."
-NO_PENDING_APPROVAL_TEXT = "No matching pending action; it may have expired."
-PENDING_ACTION_TEXT = "Resolve the pending MCP action with /approve <id> or /deny <id> first."
+NO_PENDING_APPROVAL_TEXT = "No matching pending plan or action; it may have expired."
+PENDING_ACTION_TEXT = (
+    "Resolve the pending MCP plan or action with /approve <id> or /deny <id> first."
+)
 APPROVAL_LIMIT_TEXT = "Too many pending approvals. Resolve one before requesting another."
-APPROVAL_ACCEPTED_TEXT = "Approval accepted. Executing the MCP tool."
-ACTION_CANCELLED_TEXT = "Cancelled. The MCP tool was not executed."
+APPROVAL_ACCEPTED_TEXT = "Approval accepted. Continuing the approved work."
+ACTION_CANCELLED_TEXT = "Cancelled. The pending plan or action was not executed."
 TOOL_FINALIZATION_ERROR_TEXT = (
     "A tool ran, but I couldn't produce the final answer. Check the tool result before retrying."
 )
@@ -337,7 +341,10 @@ async def handle_update(
         await send(chat_id, APPROVAL_ACCEPTED_TEXT, thread_id)
         try:
             async with keep_typing(typing, chat_id, thread_id):
-                outcome = await approve_tool_call(request)
+                if isinstance(request, PlanApprovalRequest):
+                    outcome = await approve_plan(request)
+                else:
+                    outcome = await approve_tool_call(request)
         except AgentFinalizationError:
             await send(chat_id, TOOL_FINALIZATION_ERROR_TEXT, thread_id)
             return

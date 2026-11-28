@@ -278,6 +278,87 @@ async def test_mcp_approval_requires_authorized_user_and_exact_id(monkeypatch, s
     agent.pending_approvals.clear()
 
 
+async def test_plan_is_shown_before_agent_plan_approval(monkeypatch, send, sent, saved):
+    agent.pending_approvals.clear()
+    state = agent.AgentRunState(
+        prompt="Find Dune",
+        model="model/x",
+        messages=[],
+        tools=[],
+        tool_names={"mcp_tool_0": "catalog/search"},
+        tool_descriptions={"mcp_tool_0": "Search the catalog."},
+        pending_calls=[ToolCall("call-1", "mcp_tool_0", {"query": "Dune"})],
+    )
+    pending = agent.PendingPlanApproval(state, "1. Search the catalog for Dune.")
+    executed = []
+    monkeypatch.setattr(telegram.mcp_manager, "list_tools", lambda: [object()])
+    monkeypatch.setattr(conversation, "get_history", lambda *_args: [])
+    monkeypatch.setattr(conversation, "add_turn", lambda *_args: None)
+    monkeypatch.setattr(chat_settings, "get_model", lambda *_args: "model/x")
+    monkeypatch.setattr(telegram.completion_limiter, "check", lambda *_args: 0)
+
+    async def run_agent(**_kwargs):
+        return agent.AgentOutcome(approval=pending, prompt=state.prompt)
+
+    async def approve_plan(request):
+        executed.append(request.approval_id)
+        return agent.AgentOutcome(
+            completion=CompletionResult("Found it.", "model/x", None, 2),
+            prompt=request.state.prompt,
+        )
+
+    monkeypatch.setattr(telegram, "run_agent", run_agent)
+    monkeypatch.setattr(telegram, "approve_plan", approve_plan)
+
+    await telegram.handle_update(make_update(ALLOWED, "Find Dune"), send, ALLOWED)
+
+    request = agent.pending_approvals._pending[(111, None)]
+    assert isinstance(request, agent.PlanApprovalRequest)
+    assert "Proposed plan" in sent[0][1]
+    assert "catalog/search" in sent[0][1]
+    assert executed == []
+    assert saved == []
+
+    await telegram.handle_update(
+        make_update(ALLOWED, f"/approve {request.approval_id}"), send, ALLOWED
+    )
+
+    assert executed == [request.approval_id]
+    assert sent[-2:] == [(111, telegram.APPROVAL_ACCEPTED_TEXT), (111, "Found it.")]
+    assert saved == [("Find Dune", "Found it.", "model/x", None, 2)]
+    agent.pending_approvals.clear()
+
+
+async def test_deny_command_cancels_pending_plan_without_execution(monkeypatch, send, sent, saved):
+    agent.pending_approvals.clear()
+    state = agent.AgentRunState(
+        prompt="Find Dune",
+        model="model/x",
+        messages=[],
+        tools=[],
+        tool_names={},
+        tool_descriptions={},
+    )
+    request = agent.pending_approvals.create(
+        (111, None), agent.PendingPlanApproval(state, "Search the catalog.")
+    )
+    assert isinstance(request, agent.PlanApprovalRequest)
+    monkeypatch.setattr(
+        telegram,
+        "approve_plan",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("denied plan must not run")),
+    )
+
+    await telegram.handle_update(
+        make_update(ALLOWED, f"/deny {request.approval_id}"), send, ALLOWED
+    )
+
+    assert sent == [(111, telegram.ACTION_CANCELLED_TEXT)]
+    assert saved == []
+    assert not agent.pending_approvals.has_pending((111, None))
+    agent.pending_approvals.clear()
+
+
 async def test_deny_command_never_executes_pending_tool(monkeypatch, send, sent, saved):
     agent.pending_approvals.clear()
     state = agent.AgentRunState(

@@ -108,13 +108,9 @@ def get_remaining_credits(management_key, opener=urlopen):
         total_credits = Decimal(str(data["total_credits"]))
         total_usage = Decimal(str(data["total_usage"]))
     except (KeyError, TypeError, InvalidOperation, ValueError) as exc:
-        raise AlertCheckError(
-            "OpenRouter response did not contain valid credit totals"
-        ) from exc
+        raise AlertCheckError("OpenRouter response did not contain valid credit totals") from exc
     if not total_credits.is_finite() or not total_usage.is_finite():
-        raise AlertCheckError(
-            "OpenRouter response did not contain finite credit totals"
-        )
+        raise AlertCheckError("OpenRouter response did not contain finite credit totals")
     return total_credits - total_usage
 
 
@@ -194,9 +190,7 @@ def main():
     except BlockingIOError:
         return 0
     except (AlertCheckError, OSError) as exc:
-        print(
-            f"OpenRouter credit check failed ({type(exc).__name__}).", file=sys.stderr
-        )
+        print(f"OpenRouter credit check failed ({type(exc).__name__}).", file=sys.stderr)
         return 1
 
 
