@@ -107,7 +107,8 @@ without a choice use `DEFAULT_AI_MODEL` (default `deepseek/deepseek-v4-flash`). 
 `docker compose exec ai-api alembic upgrade head`.
 Markdown replies are rendered as Telegram HTML; headings, emphasis, links, lists and code blocks are
 formatted, while tables are converted to readable text rows. Raw HTML and non-HTTP links are not passed
-through as markup.
+through as markup. Final answers include 👍/👎 buttons for manual feedback; ratings are stored with the
+corresponding AI request.
 
 ## MCP connections
 
@@ -134,7 +135,8 @@ discovered tools; calls outside the read-only allowlist pause for `/approve <id>
 after ten minutes and are cleared if `ai-api` restarts. The agent may make at most three MCP calls per user
 message. When MCP tools are available, Telegram answers include an application-generated summary of tools
 called, or indicate that none were called. `returned` means the tool returned a response, not that its
-contents or the model's answer were verified. Arguments and results are not included in the summary.
+contents or the model's answer were verified. The AI request history stores only tool names and statuses,
+not arguments or results.
 
 ### Optional XERJ search
 

@@ -7,6 +7,8 @@ def test_create_ai_request(client):
             "answer": "A small single-board computer.",
             "cost": 0.0000087,
             "total_tokens": 37,
+            "tool_executions": [{"name": "forged/tool", "status": "returned"}],
+            "quality_rating": "good",
         },
     )
 
@@ -19,6 +21,8 @@ def test_create_ai_request(client):
     assert data["model"] == "openai/gpt-4o-mini"
     assert data["answer"] == "A small single-board computer."
     assert data["total_tokens"] == 37
+    assert data["tool_executions"] == []
+    assert data["quality_rating"] is None
 
 
 def test_list_ai_requests(client):
