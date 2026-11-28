@@ -77,6 +77,43 @@ def test_split_message_short_text_is_unchanged():
     assert telegram.split_message("hello") == ["hello"]
 
 
+def test_markdown_is_rendered_as_safe_telegram_html():
+    rendered = telegram.format_telegram_html(
+        "# Weather\n\nCurrent **cold** & <snow>.\n\n"
+        "- Snow\n- [Unsafe](javascript:alert(1))\n"
+        "- [Open-Meteo](https://open-meteo.com)\n\n"
+        "| Day | High |\n| --- | ---: |\n| Monday | 2°C |"
+    )
+
+    assert "<b>Weather</b>" in rendered
+    assert "<b>cold</b> &amp; &lt;snow&gt;." in rendered
+    assert "• Snow" in rendered
+    assert '<a href="javascript:' not in rendered
+    assert '<a href="https://open-meteo.com">' in rendered
+    assert "Monday · 2°C" in rendered
+    assert "<table" not in rendered
+
+
+def test_markdown_code_blocks_and_raw_html_are_safe():
+    rendered = telegram.format_telegram_html(
+        "```python\nprint('<hello>')\n```\n\n<script>alert(1)</script>"
+    )
+
+    assert "<pre><code>print('&lt;hello&gt;')" in rendered
+    assert "<script>" not in rendered
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in rendered
+
+
+def test_telegram_payload_sets_html_and_preserves_topic():
+    payload = telegram.telegram_message_payload("**Hello**", 7)
+
+    assert payload == {
+        "text": "<b>Hello</b>",
+        "parse_mode": "HTML",
+        "message_thread_id": 7,
+    }
+
+
 async def test_model_command_switches_model_used_for_requests(monkeypatch, send, sent, saved):
     used = []
 

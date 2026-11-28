@@ -1,11 +1,16 @@
 import asyncio
+import html
 import logging
 import math
+import re
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
+from html.parser import HTMLParser
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
+from markdown_it import MarkdownIt
 
 from app.core.config import settings
 from app.db.models import AIRequest
@@ -55,6 +60,131 @@ TOOL_FINALIZATION_ERROR_TEXT = (
 SendFunc = Callable[[int, str, int | None], Awaitable[None]]
 TypingFunc = Callable[[int, int | None], Awaitable[None]]
 TYPING_REFRESH_SECONDS = 4.0
+MARKDOWN = MarkdownIt("default", {"html": False, "linkify": False, "typographer": False})
+
+
+class TelegramHTMLRenderer(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.open_tags: list[tuple[str, str | None]] = []
+        self.list_stack: list[tuple[str, int]] = []
+        self.table_cells: list[int] = []
+
+    def _newline(self) -> None:
+        if self.parts and not self.parts[-1].endswith("\n"):
+            self.parts.append("\n")
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        output_tag: str | None = None
+        prefix = ""
+        if tag in {"p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "ul", "ol"}:
+            self._newline()
+        if tag in {"h1", "h2", "h3", "h4", "h5", "h6", "strong"}:
+            output_tag = "b"
+        elif tag in {"em"}:
+            output_tag = "i"
+        elif tag in {"del", "s"}:
+            output_tag = "s"
+        elif tag in {"b", "i", "u", "s", "code", "pre", "blockquote"}:
+            output_tag = tag
+        elif tag == "a":
+            href = attributes.get("href") or ""
+            parsed_url = urlsplit(href)
+            if parsed_url.scheme.lower() in {"http", "https"} and parsed_url.netloc:
+                output_tag = "a"
+                prefix = f' href="{html.escape(href, quote=True)}"'
+        elif tag in {"ul", "ol"}:
+            start = attributes.get("start", "1")
+            try:
+                first = int(start)
+            except (TypeError, ValueError):
+                first = 1
+            self.list_stack.append((tag, first))
+        elif tag == "li":
+            if self.list_stack:
+                list_type, number = self.list_stack[-1]
+                if list_type == "ol":
+                    self.parts.append(f"{number}. ")
+                    self.list_stack[-1] = (list_type, number + 1)
+                else:
+                    self.parts.append("\u2022 ")
+        elif tag == "tr":
+            self._newline()
+            self.table_cells.append(0)
+        elif tag in {"td", "th"}:
+            if self.table_cells:
+                if self.table_cells[-1]:
+                    self.parts.append(" · ")
+                self.table_cells[-1] += 1
+            if tag == "th":
+                output_tag = "b"
+        elif tag == "br":
+            self._newline()
+        elif tag == "hr":
+            self._newline()
+            self.parts.append("────────")
+            self._newline()
+        elif tag == "img":
+            self.parts.append(html.escape(attributes.get("alt") or "", quote=False))
+
+        if output_tag is not None:
+            self.parts.append(f"<{output_tag}{prefix}>")
+        if tag not in {"br", "hr", "img"}:
+            self.open_tags.append((tag, output_tag))
+
+    def handle_endtag(self, tag: str) -> None:
+        for index in range(len(self.open_tags) - 1, -1, -1):
+            source_tag, output_tag = self.open_tags[index]
+            if source_tag == tag:
+                if output_tag is not None:
+                    self.parts.append(f"</{output_tag}>")
+                del self.open_tags[index:]
+                break
+
+        if tag in {"ul", "ol"} and self.list_stack:
+            self.list_stack.pop()
+        elif tag == "tr" and self.table_cells:
+            self.table_cells.pop()
+        if tag in {
+            "p",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "li",
+            "tr",
+            "blockquote",
+            "pre",
+            "ul",
+            "ol",
+            "table",
+        }:
+            self._newline()
+
+    def handle_data(self, data: str) -> None:
+        if not data.strip():
+            return
+        self.parts.append(html.escape(data, quote=False))
+
+
+def format_telegram_html(text: str) -> str:
+    """Render model Markdown as Telegram-safe HTML, escaping raw HTML and unsafe links."""
+    rendered = MARKDOWN.render(text)
+    parser = TelegramHTMLRenderer()
+    parser.feed(rendered)
+    parser.close()
+    return re.sub(r"\n{3,}", "\n\n", "".join(parser.parts)).strip()
+
+
+def telegram_message_payload(text: str, thread_id: int | None = None) -> dict[str, Any]:
+    return with_thread(
+        {"text": format_telegram_html(text), "parse_mode": "HTML"},
+        thread_id,
+    )
 
 
 @asynccontextmanager
@@ -320,7 +450,10 @@ async def poll_forever() -> None:
             for part in split_message(text):
                 await client.post(
                     f"{base_url}/sendMessage",
-                    json=with_thread({"chat_id": chat_id, "text": part}, thread_id),
+                    json={
+                        "chat_id": chat_id,
+                        **telegram_message_payload(part, thread_id),
+                    },
                 )
 
         async def typing(chat_id: int, thread_id: int | None) -> None:
