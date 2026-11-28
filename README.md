@@ -76,6 +76,9 @@ topic in the `conversation_messages` table and sends them to the model as contex
 clears the current topic. The model chosen with `/model` is stored per topic in `chat_settings`; topics
 without a choice use `DEFAULT_AI_MODEL` (default `deepseek/deepseek-v4-flash`). After pulling a version that adds a migration, apply it:
 `docker compose exec ai-api alembic upgrade head`.
+Markdown replies are rendered as Telegram HTML; headings, emphasis, links, lists and code blocks are
+formatted, while tables are converted to readable text rows. Raw HTML and non-HTTP links are not passed
+through as markup.
 
 ## MCP connections
 
