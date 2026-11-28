@@ -63,7 +63,7 @@ on `main` (branch protection) so only green commits get merged and deployed.
 
 ## OpenRouter credit alert
 
-The credit check runs every 15 minutes and sends one notification to the Telegram Alerts topic when the
+The credit check runs hourly and sends one notification to the Telegram Alerts topic when the
 remaining OpenRouter balance is at or below $1. It rearms after the balance rises above $1. The check uses
 OpenRouter's `GET /api/v1/credits` endpoint, which requires an **organization-scoped read-only Management API
 key**; read-only keys can still read organization management data, so create and rotate this key carefully.
@@ -83,7 +83,7 @@ chmod 600 /opt/homelab/.env
 Add the scheduled check to the Pi user's crontab (`crontab -e`):
 
 ```cron
-*/15 * * * * cd /opt/homelab && /usr/bin/python3 scripts/check-openrouter-credits.py >> /opt/homelab/openrouter-credit.log 2>&1
+0 * * * * cd /opt/homelab && /usr/bin/python3 scripts/check-openrouter-credits.py >> /opt/homelab/openrouter-credit.log 2>&1
 ```
 
 The script reads the existing `TELEGRAM_BOT_TOKEN` from `.env` and reuses the Alerts chat and thread in
