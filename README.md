@@ -61,6 +61,35 @@ retried for the same commit. Run it from cron:
 Pause auto-deploy with `touch /opt/homelab/.deploy-disabled`, resume by deleting the file. Require the CI checks
 on `main` (branch protection) so only green commits get merged and deployed.
 
+## OpenRouter credit alert
+
+The credit check runs every 15 minutes and sends one notification to the Telegram Alerts topic when the
+remaining OpenRouter balance is at or below $1. It rearms after the balance rises above $1. The check uses
+OpenRouter's `GET /api/v1/credits` endpoint, which requires an **organization-scoped read-only Management API
+key**; read-only keys can still read organization management data, so create and rotate this key carefully.
+Never use an inference API key for this check.
+
+Create the key in [OpenRouter Management Keys](https://openrouter.ai/settings/management-keys), then add it
+to the private `.env` file and restrict the file permissions:
+
+```dotenv
+OPENROUTER_MANAGEMENT_KEY=<organization-scoped read-only management key>
+```
+
+```bash
+chmod 600 /opt/homelab/.env
+```
+
+Add the scheduled check to the Pi user's crontab (`crontab -e`):
+
+```cron
+*/15 * * * * cd /opt/homelab && /usr/bin/python3 scripts/check-openrouter-credits.py >> /opt/homelab/openrouter-credit.log 2>&1
+```
+
+The script reads the existing `TELEGRAM_BOT_TOKEN` from `.env` and reuses the Alerts chat and thread in
+`monitoring/alertmanager/alertmanager.yml`. It does not print credentials or API response bodies. A local
+state file prevents repeated low-balance messages; it is cleared automatically when the balance recovers.
+
 ## CI
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and push to `main`: Ruff format and lint,

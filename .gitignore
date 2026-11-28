@@ -11,6 +11,9 @@ backups/
 .deploy-failed
 .deploy-disabled
 deploy.log
+openrouter-credit.log
+.openrouter-credit-alerted
+.openrouter-credit-alert.lock
 *.tar
 *.tar.gz
 *.sql
