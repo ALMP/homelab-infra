@@ -56,13 +56,21 @@ def saved(monkeypatch):
     return rows
 
 
+def mock_completion(monkeypatch, fake):
+    async def run_agent(prompt, model, history):
+        result = await fake(prompt, model=model, history=history)
+        return agent.AgentOutcome(completion=result, prompt=prompt)
+
+    monkeypatch.setattr(telegram, "run_agent", run_agent)
+
+
 def completion(monkeypatch, result=None, error=None):
     async def fake(prompt, **kwargs):
         if error:
             raise error
         return result
 
-    monkeypatch.setattr(telegram, "create_completion", fake)
+    mock_completion(monkeypatch, fake)
 
 
 def test_split_message_keeps_all_text_within_limit():
@@ -141,6 +149,36 @@ def test_telegram_payload_can_attach_feedback_buttons():
     }
 
 
+def test_approval_button_data_contains_id_and_action():
+    markup = telegram.approval_reply_markup("123456abcdef")
+    buttons = markup["inline_keyboard"][0]
+    assert [button["callback_data"] for button in buttons] == [
+        "approval:123456abcdef:approve",
+        "approval:123456abcdef:deny",
+    ]
+
+
+def test_approval_query_is_displayed_verbatim_in_telegram():
+    state = agent.AgentRunState(
+        prompt="question",
+        model=None,
+        messages=[],
+        tools=[],
+        tool_names={},
+        tool_descriptions={},
+    )
+    request = agent.ApprovalRequest(
+        state=state,
+        call=ToolCall("1", "web_search", {"query": "bike *[model](https://example.com)*"}),
+        qualified_name="web/search",
+        description="Search",
+        approval_id="123456abcdef",
+        expires_at=1,
+    )
+    rendered = telegram.format_telegram_html(agent.approval_prompt(request))
+    assert '"query": "bike *[model](https://example.com)*"' in rendered
+
+
 async def test_model_command_switches_model_used_for_requests(monkeypatch, send, sent, saved):
     used = []
 
@@ -148,7 +186,7 @@ async def test_model_command_switches_model_used_for_requests(monkeypatch, send,
         used.append(kwargs.get("model"))
         return CompletionResult("ok", "m", None, 1)
 
-    monkeypatch.setattr(telegram, "create_completion", fake)
+    mock_completion(monkeypatch, fake)
 
     await telegram.handle_update(make_update(ALLOWED, "/model 3"), send, ALLOWED)
     await telegram.handle_update(make_update(ALLOWED, "hi"), send, ALLOWED)
@@ -180,7 +218,7 @@ async def test_typing_is_shown_while_waiting_for_model(monkeypatch, send, sent, 
         await asyncio.sleep(0.05)
         return CompletionResult("Hi", "model/x", None, 1)
 
-    monkeypatch.setattr(telegram, "create_completion", slow)
+    mock_completion(monkeypatch, slow)
 
     await telegram.handle_update(make_update(ALLOWED, "Hello"), send, ALLOWED, typing)
 
@@ -232,7 +270,7 @@ async def test_mcp_summary_is_app_generated_and_not_saved_in_history(
         (
             111,
             (
-                "Found it.\n\nMCP tools called: xerj/xerj_search (returned), "
+                "Found it.\n\nTools called: xerj/xerj_search (returned), "
                 "catalog/search (outcome unknown)."
             ),
         )
@@ -309,6 +347,30 @@ async def test_final_answer_uses_feedback_sender(monkeypatch, send, saved):
     assert saved == [("Question", "Answer", "model/x", None, 3)]
 
 
+async def test_pending_plan_uses_approval_sender(send):
+    agent.pending_approvals.clear()
+    state = agent.AgentRunState(
+        prompt="question",
+        model=None,
+        messages=[],
+        tools=[],
+        tool_names={},
+        tool_descriptions={},
+    )
+    outgoing = []
+
+    async def send_approval(chat_id, text, thread_id, approval_id):
+        outgoing.append((chat_id, text, thread_id, approval_id))
+
+    outcome = agent.AgentOutcome(approval=agent.PendingPlanApproval(state, "Plan"))
+    await telegram.send_agent_outcome(outcome, 111, 7, send, send_approval=send_approval)
+    request = agent.pending_approvals._pending[(111, 7)]
+    assert outgoing[0][0] == 111
+    assert "Plan" in outgoing[0][1]
+    assert outgoing[0][2:] == (7, request.approval_id)
+    agent.pending_approvals.clear()
+
+
 async def test_feedback_callback_updates_only_for_authorized_user(monkeypatch, send):
     updates = []
     answers = []
@@ -366,6 +428,98 @@ async def test_mcp_summary_distinguishes_no_tool_call(send, sent, saved):
     await telegram.send_agent_outcome(outcome, 111, None, send)
 
     assert sent == [(111, "I cannot check.\n\nMCP tools: none called.")]
+
+
+async def test_approval_buttons_authorization_topic_and_replay(monkeypatch, send, sent, saved):
+    agent.pending_approvals.clear()
+    state = agent.AgentRunState(
+        prompt="question",
+        model="model/x",
+        messages=[],
+        tools=[],
+        tool_names={},
+        tool_descriptions={},
+    )
+    pending = agent.PendingPlanApproval(state, "Plan.")
+    request = agent.pending_approvals.create((111, 7), pending)
+    executed = []
+    answers = []
+
+    async def approve_plan(item):
+        executed.append(item.approval_id)
+        return agent.AgentOutcome(
+            completion=CompletionResult("Done.", "model/x", None, 1),
+            prompt="question",
+        )
+
+    async def answer_callback(callback_id, text):
+        answers.append((callback_id, text))
+
+    monkeypatch.setattr(telegram, "approve_plan", approve_plan)
+    monkeypatch.setattr(telegram.completion_limiter, "check", lambda *_args: 0)
+
+    def update(user_id, thread_id, action="approve"):
+        return {
+            "callback_query": {
+                "id": "callback",
+                "from": {"id": user_id},
+                "data": f"approval:{request.approval_id}:{action}",
+                "message": {"chat": {"id": 111}, "message_thread_id": thread_id},
+            }
+        }
+
+    await telegram.handle_update(update(999, 7), send, ALLOWED, answer_callback=answer_callback)
+    await telegram.handle_update(update(ALLOWED, 8), send, ALLOWED, answer_callback=answer_callback)
+    assert executed == []
+    assert agent.pending_approvals.has_pending((111, 7))
+    await telegram.handle_update(update(ALLOWED, 7), send, ALLOWED, answer_callback=answer_callback)
+    await telegram.handle_update(update(ALLOWED, 7), send, ALLOWED, answer_callback=answer_callback)
+
+    assert executed == [request.approval_id]
+    assert answers[0][1] == "Not authorized."
+    assert answers[1][1] == telegram.NO_PENDING_APPROVAL_TEXT
+    assert answers[-1][1] == telegram.NO_PENDING_APPROVAL_TEXT
+    assert sent == [(111, "Done.")]
+    agent.pending_approvals.clear()
+
+
+async def test_deny_button_cancels_without_executing(monkeypatch, send, sent):
+    agent.pending_approvals.clear()
+    state = agent.AgentRunState(
+        prompt="question",
+        model=None,
+        messages=[],
+        tools=[],
+        tool_names={},
+        tool_descriptions={},
+    )
+    request = agent.pending_approvals.create((111, None), agent.PendingPlanApproval(state, "Plan"))
+    answers = []
+
+    async def answer_callback(callback_id, text):
+        answers.append((callback_id, text))
+
+    monkeypatch.setattr(
+        telegram,
+        "approve_plan",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("denied plan must not run")),
+    )
+    await telegram.handle_update(
+        {
+            "callback_query": {
+                "id": "cb",
+                "from": {"id": ALLOWED},
+                "data": f"approval:{request.approval_id}:deny",
+                "message": {"chat": {"id": 111}},
+            }
+        },
+        send,
+        ALLOWED,
+        answer_callback=answer_callback,
+    )
+    assert not agent.pending_approvals.has_pending((111, None))
+    assert sent == [(111, telegram.ACTION_CANCELLED_TEXT)]
+    assert answers == [("cb", telegram.ACTION_CANCELLED_TEXT)]
 
 
 async def test_mcp_approval_requires_authorized_user_and_exact_id(monkeypatch, send, sent, saved):
@@ -433,7 +587,6 @@ async def test_plan_is_shown_before_agent_plan_approval(monkeypatch, send, sent,
     )
     pending = agent.PendingPlanApproval(state, "1. Search the catalog for Dune.")
     executed = []
-    monkeypatch.setattr(telegram.mcp_manager, "list_tools", lambda: [object()])
     monkeypatch.setattr(conversation, "get_history", lambda *_args: [])
     monkeypatch.setattr(conversation, "add_turn", lambda *_args: None)
     monkeypatch.setattr(chat_settings, "get_model", lambda *_args: "model/x")
@@ -575,7 +728,7 @@ async def test_reply_and_typing_go_to_the_same_topic(monkeypatch, saved):
         await asyncio.sleep(0.02)
         return CompletionResult("Hi", "model/x", None, 1)
 
-    monkeypatch.setattr(telegram, "create_completion", slow)
+    mock_completion(monkeypatch, slow)
     replies, typed = [], []
 
     async def send(chat_id, text, thread_id):
@@ -603,7 +756,7 @@ async def test_each_topic_has_its_own_history_and_reset_clears_it(monkeypatch, s
         seen.append((prompt, history))
         return CompletionResult(f"re:{prompt}", "model/x", None, 1)
 
-    monkeypatch.setattr(telegram, "create_completion", fake)
+    mock_completion(monkeypatch, fake)
 
     async def say(text, thread_id):
         await telegram.handle_update(make_update(ALLOWED, text, thread_id=thread_id), send, ALLOWED)
