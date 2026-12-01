@@ -124,8 +124,9 @@ For stdio, set `transport` to `stdio` and provide `command`, optional `args`, an
 command runs inside the `ai-api` container as its unprivileged `app` user, so it must already be installed
 there. Only environment entries explicitly listed in `env` are passed to that subprocess. Use only trusted
 MCP servers and never commit credentials. Before running MCP tools, the agent shows its proposed plan and
-waits for confirmation; use the Telegram buttons or `/approve <id>` and `/deny <id>`. After plan
-approval, tools still require their own
+waits for confirmation; use the Telegram buttons or `/approve <id>` and `/deny <id>`. After a
+button is pressed, the message shows the decision and the buttons are removed. After plan approval,
+tools still require their own
 confirmation unless explicitly allowlisted. Add a tool's fully qualified name to `MCP_AUTO_TOOLS` only after
 verifying that it is read-only, for example `MCP_AUTO_TOOLS='["catalog/search"]'`. After configuring
 servers, restart `ai-api`; inspect

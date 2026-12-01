@@ -1,5 +1,7 @@
 import asyncio
+import json
 
+import httpx
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -444,6 +446,7 @@ async def test_approval_buttons_authorization_topic_and_replay(monkeypatch, send
     request = agent.pending_approvals.create((111, 7), pending)
     executed = []
     answers = []
+    edits = []
 
     async def approve_plan(item):
         executed.append(item.approval_id)
@@ -455,6 +458,10 @@ async def test_approval_buttons_authorization_topic_and_replay(monkeypatch, send
     async def answer_callback(callback_id, text):
         answers.append((callback_id, text))
 
+    async def edit_approval(chat_id, message, decision):
+        edits.append((chat_id, message["message_id"], decision))
+        return True
+
     monkeypatch.setattr(telegram, "approve_plan", approve_plan)
     monkeypatch.setattr(telegram.completion_limiter, "check", lambda *_args: 0)
 
@@ -464,21 +471,43 @@ async def test_approval_buttons_authorization_topic_and_replay(monkeypatch, send
                 "id": "callback",
                 "from": {"id": user_id},
                 "data": f"approval:{request.approval_id}:{action}",
-                "message": {"chat": {"id": 111}, "message_thread_id": thread_id},
+                "message": {"chat": {"id": 111}, "message_thread_id": thread_id, "message_id": 42},
             }
         }
 
-    await telegram.handle_update(update(999, 7), send, ALLOWED, answer_callback=answer_callback)
-    await telegram.handle_update(update(ALLOWED, 8), send, ALLOWED, answer_callback=answer_callback)
+    await telegram.handle_update(
+        update(999, 7), send, ALLOWED, answer_callback=answer_callback, edit_approval=edit_approval
+    )
+    await telegram.handle_update(
+        update(ALLOWED, 8),
+        send,
+        ALLOWED,
+        answer_callback=answer_callback,
+        edit_approval=edit_approval,
+    )
     assert executed == []
+    assert edits == []
     assert agent.pending_approvals.has_pending((111, 7))
-    await telegram.handle_update(update(ALLOWED, 7), send, ALLOWED, answer_callback=answer_callback)
-    await telegram.handle_update(update(ALLOWED, 7), send, ALLOWED, answer_callback=answer_callback)
+    await telegram.handle_update(
+        update(ALLOWED, 7),
+        send,
+        ALLOWED,
+        answer_callback=answer_callback,
+        edit_approval=edit_approval,
+    )
+    await telegram.handle_update(
+        update(ALLOWED, 7),
+        send,
+        ALLOWED,
+        answer_callback=answer_callback,
+        edit_approval=edit_approval,
+    )
 
     assert executed == [request.approval_id]
     assert answers[0][1] == "Not authorized."
     assert answers[1][1] == telegram.NO_PENDING_APPROVAL_TEXT
     assert answers[-1][1] == telegram.NO_PENDING_APPROVAL_TEXT
+    assert edits == [(111, 42, "✅ Approved")]
     assert sent == [(111, "Done.")]
     agent.pending_approvals.clear()
 
@@ -495,9 +524,14 @@ async def test_deny_button_cancels_without_executing(monkeypatch, send, sent):
     )
     request = agent.pending_approvals.create((111, None), agent.PendingPlanApproval(state, "Plan"))
     answers = []
+    edits = []
 
     async def answer_callback(callback_id, text):
         answers.append((callback_id, text))
+
+    async def edit_approval(chat_id, message, decision):
+        edits.append((chat_id, message["message_id"], decision))
+        return True
 
     monkeypatch.setattr(
         telegram,
@@ -510,16 +544,143 @@ async def test_deny_button_cancels_without_executing(monkeypatch, send, sent):
                 "id": "cb",
                 "from": {"id": ALLOWED},
                 "data": f"approval:{request.approval_id}:deny",
-                "message": {"chat": {"id": 111}},
+                "message": {"chat": {"id": 111}, "message_id": 42},
             }
         },
         send,
         ALLOWED,
         answer_callback=answer_callback,
+        edit_approval=edit_approval,
     )
     assert not agent.pending_approvals.has_pending((111, None))
-    assert sent == [(111, telegram.ACTION_CANCELLED_TEXT)]
+    assert sent == []
+    assert edits == [(111, 42, "❌ Cancelled")]
     assert answers == [("cb", telegram.ACTION_CANCELLED_TEXT)]
+
+
+async def test_edit_approval_message_preserves_entities_and_removes_buttons():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    entities = [{"type": "bold", "offset": 0, "length": 4}]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        displayed_inline = await telegram.edit_approval_message(
+            client,
+            "https://api.telegram.org/bottest",
+            111,
+            {"message_id": 42, "text": "Plan 😀", "entities": entities},
+            "✅ Approved",
+        )
+    assert displayed_inline
+    assert requests[0].url.path.endswith("/editMessageText")
+    assert json.loads(requests[0].content) == {
+        "chat_id": 111,
+        "message_id": 42,
+        "text": "Plan 😀\n\n✅ Approved",
+        "entities": entities,
+        "reply_markup": {"inline_keyboard": []},
+    }
+
+
+async def test_long_approval_message_removes_buttons_without_changing_text():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        displayed_inline = await telegram.edit_approval_message(
+            client,
+            "https://api.telegram.org/bottest",
+            111,
+            {"message_id": 42, "text": "x" * telegram.MAX_MESSAGE_LENGTH},
+            "✅ Approved",
+        )
+    assert not displayed_inline
+    assert requests[0].url.path.endswith("/editMessageReplyMarkup")
+    assert json.loads(requests[0].content) == {
+        "chat_id": 111,
+        "message_id": 42,
+        "reply_markup": {"inline_keyboard": []},
+    }
+
+
+async def test_rate_limited_approval_remains_available(monkeypatch, send, sent):
+    agent.pending_approvals.clear()
+    state = agent.AgentRunState(
+        prompt="question", model=None, messages=[], tools=[], tool_names={}, tool_descriptions={}
+    )
+    request = agent.pending_approvals.create((111, None), agent.PendingPlanApproval(state, "Plan"))
+    answers = []
+    edits = []
+
+    async def answer_callback(callback_id, text):
+        answers.append((callback_id, text))
+
+    async def edit_approval(*args):
+        edits.append(args)
+        return True
+
+    monkeypatch.setattr(telegram.completion_limiter, "check", lambda *_args: 5)
+    await telegram.handle_update(
+        {
+            "callback_query": {
+                "id": "cb",
+                "from": {"id": ALLOWED},
+                "data": f"approval:{request.approval_id}:approve",
+                "message": {"chat": {"id": 111}, "message_id": 42},
+            }
+        },
+        send,
+        ALLOWED,
+        answer_callback=answer_callback,
+        edit_approval=edit_approval,
+    )
+    assert agent.pending_approvals.has_pending((111, None))
+    assert answers == [("cb", telegram.RATE_LIMIT_TEXT.format(seconds=5))]
+    assert edits == []
+    assert sent == []
+    agent.pending_approvals.clear()
+
+
+async def test_edit_failure_still_executes_approved_action(monkeypatch, send, sent, saved):
+    agent.pending_approvals.clear()
+    state = agent.AgentRunState(
+        prompt="question", model=None, messages=[], tools=[], tool_names={}, tool_descriptions={}
+    )
+    request = agent.pending_approvals.create((111, None), agent.PendingPlanApproval(state, "Plan"))
+    executed = []
+
+    async def approve_plan(item):
+        executed.append(item.approval_id)
+        return agent.AgentOutcome(completion=CompletionResult("Done", "model/x", None, 1))
+
+    async def edit_approval(*_args):
+        raise httpx.ConnectError("unavailable")
+
+    monkeypatch.setattr(telegram, "approve_plan", approve_plan)
+    monkeypatch.setattr(telegram.completion_limiter, "check", lambda *_args: 0)
+    await telegram.handle_update(
+        {
+            "callback_query": {
+                "id": "cb",
+                "from": {"id": ALLOWED},
+                "data": f"approval:{request.approval_id}:approve",
+                "message": {"chat": {"id": 111}, "message_id": 42},
+            }
+        },
+        send,
+        ALLOWED,
+        edit_approval=edit_approval,
+    )
+    assert executed == [request.approval_id]
+    assert sent == [(111, "✅ Approved"), (111, "Done")]
+    assert not agent.pending_approvals.has_pending((111, None))
+    agent.pending_approvals.clear()
 
 
 async def test_mcp_approval_requires_authorized_user_and_exact_id(monkeypatch, send, sent, saved):
