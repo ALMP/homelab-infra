@@ -107,8 +107,9 @@ without a choice use `DEFAULT_AI_MODEL` (default `deepseek/deepseek-v4-flash`). 
 `docker compose exec ai-api alembic upgrade head`.
 Markdown replies are rendered as Telegram HTML; headings, emphasis, links, lists and code blocks are
 formatted, while tables are converted to readable text rows. Raw HTML and non-HTTP links are not passed
-through as markup. Final answers include 👍/👎 buttons for manual feedback; ratings are stored with the
-corresponding AI request.
+through as markup. Final answers include 👍/👎 buttons for manual feedback; the first rating is stored
+with the corresponding AI request, shown on the message, and the buttons are removed. If the message
+cannot be edited, the rating is sent separately and cannot be changed by pressing an old button.
 
 ## MCP connections
 
