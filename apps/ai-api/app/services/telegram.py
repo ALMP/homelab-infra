@@ -276,8 +276,8 @@ def approval_reply_markup(approval_id: str) -> dict[str, Any]:
     return {
         "inline_keyboard": [
             [
-                {"text": "✅ Подтвердить", "callback_data": f"approval:{approval_id}:approve"},
-                {"text": "❌ Отменить", "callback_data": f"approval:{approval_id}:deny"},
+                {"text": "✅ Approve", "callback_data": f"approval:{approval_id}:approve"},
+                {"text": "❌ Cancel", "callback_data": f"approval:{approval_id}:deny"},
             ]
         ]
     }
