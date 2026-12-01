@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from markdown_it import MarkdownIt
+from sqlalchemy import update
 
 from app.core.config import settings
 from app.db.models import AIRequest
@@ -64,6 +65,7 @@ TOOL_FINALIZATION_ERROR_TEXT = (
 SendFunc = Callable[[int, str, int | None], Awaitable[None]]
 FeedbackSendFunc = Callable[[int, str, int | None, int], Awaitable[None]]
 ApprovalSendFunc = Callable[[int, str, int | None, str], Awaitable[None]]
+DecisionEditFunc = Callable[[int, dict[str, Any], str], Awaitable[bool]]
 CallbackAnswerFunc = Callable[[str, str | None], Awaitable[None]]
 TypingFunc = Callable[[int, int | None], Awaitable[None]]
 TYPING_REFRESH_SECONDS = 4.0
@@ -253,12 +255,13 @@ def save_request(
 
 def save_feedback(request_id: int, rating: Literal["good", "bad"]) -> bool:
     with SessionLocal() as db:
-        request = db.get(AIRequest, request_id)
-        if request is None:
-            return False
-        request.quality_rating = rating
+        result = db.execute(
+            update(AIRequest)
+            .where(AIRequest.id == request_id, AIRequest.quality_rating.is_(None))
+            .values(quality_rating=rating)
+        )
         db.commit()
-        return True
+        return result.rowcount == 1
 
 
 def feedback_reply_markup(request_id: int) -> dict[str, Any]:
@@ -281,6 +284,62 @@ def approval_reply_markup(approval_id: str) -> dict[str, Any]:
             ]
         ]
     }
+
+
+async def edit_decision_message(
+    client: httpx.AsyncClient,
+    base_url: str,
+    chat_id: int,
+    message: dict[str, Any],
+    decision: str,
+) -> bool:
+    message_id = message.get("message_id")
+    if not isinstance(message_id, int) or isinstance(message_id, bool) or message_id <= 0:
+        raise ValueError("Decision message has no valid message id")
+    payload: dict[str, Any] = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "reply_markup": {"inline_keyboard": []},
+    }
+    original_text = message.get("text")
+    text = f"{original_text}\n\n{decision}"
+    if isinstance(original_text, str) and len(text.encode("utf-16-le")) // 2 <= MAX_MESSAGE_LENGTH:
+        payload["text"] = text
+        entities = message.get("entities")
+        if isinstance(entities, list):
+            payload["entities"] = entities
+        method = "editMessageText"
+        displayed_inline = True
+    else:
+        method = "editMessageReplyMarkup"
+        displayed_inline = False
+    response = await client.post(f"{base_url}/{method}", json=payload)
+    response.raise_for_status()
+    result = response.json()
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        raise ValueError("Telegram did not confirm the decision message update")
+    return displayed_inline
+
+
+async def show_decision(
+    chat_id: int,
+    thread_id: int | None,
+    message: dict[str, Any],
+    decision: str,
+    send: SendFunc,
+    edit_decision: DecisionEditFunc | None,
+) -> None:
+    displayed_inline = False
+    if edit_decision is not None:
+        try:
+            displayed_inline = await edit_decision(chat_id, message, decision)
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("Telegram decision message update failed: %s", type(exc).__name__)
+    if not displayed_inline:
+        try:
+            await send(chat_id, decision, thread_id)
+        except httpx.HTTPError as exc:
+            logger.warning("Telegram decision status send failed: %s", type(exc).__name__)
 
 
 MODEL_PRESETS = [
@@ -351,6 +410,7 @@ async def handle_update(
     send_feedback: FeedbackSendFunc | None = None,
     answer_callback: CallbackAnswerFunc | None = None,
     send_approval: ApprovalSendFunc | None = None,
+    edit_decision: DecisionEditFunc | None = None,
 ) -> None:
     callback_query = update.get("callback_query")
     if isinstance(callback_query, dict):
@@ -364,9 +424,12 @@ async def handle_update(
                 send_feedback,
                 answer_callback,
                 send_approval,
+                edit_decision,
             )
         else:
-            await handle_feedback_callback(callback_query, allowed_user_id, answer_callback)
+            await handle_feedback_callback(
+                callback_query, allowed_user_id, answer_callback, send, edit_decision
+            )
         return
 
     message = update.get("message")
@@ -537,6 +600,7 @@ async def handle_approval_callback(
     send_feedback: FeedbackSendFunc | None,
     answer_callback: CallbackAnswerFunc | None,
     send_approval: ApprovalSendFunc | None,
+    edit_decision: DecisionEditFunc | None,
 ) -> None:
     callback_id = callback_query.get("id")
     if not isinstance(callback_id, str):
@@ -575,13 +639,18 @@ async def handle_approval_callback(
         if answer_callback is not None:
             await answer_callback(callback_id, NO_PENDING_APPROVAL_TEXT)
         return
-    if match.group(2) == "deny":
-        if answer_callback is not None:
-            await answer_callback(callback_id, ACTION_CANCELLED_TEXT)
-        await send(chat_id, ACTION_CANCELLED_TEXT, thread_id)
-        return
+    decision = "✅ Approved" if match.group(2) == "approve" else "❌ Cancelled"
     if answer_callback is not None:
-        await answer_callback(callback_id, APPROVAL_ACCEPTED_TEXT)
+        try:
+            await answer_callback(
+                callback_id,
+                ACTION_CANCELLED_TEXT if match.group(2) == "deny" else APPROVAL_ACCEPTED_TEXT,
+            )
+        except httpx.HTTPError as exc:
+            logger.warning("Telegram callback acknowledgement failed: %s", type(exc).__name__)
+    await show_decision(chat_id, thread_id, message, decision, send, edit_decision)
+    if match.group(2) == "deny":
+        return
     try:
         async with keep_typing(typing, chat_id, thread_id):
             if isinstance(request, PlanApprovalRequest):
@@ -598,6 +667,8 @@ async def handle_feedback_callback(
     callback_query: dict[str, Any],
     allowed_user_id: int,
     answer_callback: CallbackAnswerFunc | None,
+    send: SendFunc,
+    edit_decision: DecisionEditFunc | None,
 ) -> None:
     callback_id = callback_query.get("id")
     if not isinstance(callback_id, str):
@@ -616,7 +687,16 @@ async def handle_feedback_callback(
         if isinstance(callback_data, str)
         else None
     )
-    if match is None:
+    message = callback_query.get("message")
+    chat = message.get("chat") if isinstance(message, dict) else None
+    chat_id = chat.get("id") if isinstance(chat, dict) else None
+    thread_id = message.get("message_thread_id") if isinstance(message, dict) else None
+    if (
+        match is None
+        or not isinstance(message, dict)
+        or not isinstance(chat_id, int)
+        or (thread_id is not None and not isinstance(thread_id, int))
+    ):
         if answer_callback is not None:
             await answer_callback(callback_id, "Invalid feedback button.")
         return
@@ -624,8 +704,16 @@ async def handle_feedback_callback(
     rating: Literal["good", "bad"] = "good" if match.group(2) == "good" else "bad"
     saved = await asyncio.to_thread(save_feedback, int(match.group(1)), rating)
     if answer_callback is not None:
-        message = "Thanks for your feedback." if saved else "This answer is no longer available."
-        await answer_callback(callback_id, message)
+        callback_text = (
+            "Thanks for your feedback." if saved else "Already rated or answer unavailable."
+        )
+        try:
+            await answer_callback(callback_id, callback_text)
+        except httpx.HTTPError as exc:
+            logger.warning("Telegram callback acknowledgement failed: %s", type(exc).__name__)
+    if saved:
+        decision = "👍" if rating == "good" else "👎"
+        await show_decision(chat_id, thread_id, message, decision, send, edit_decision)
 
 
 def tool_execution_summary(outcome: AgentOutcome) -> str:
@@ -694,6 +782,9 @@ async def poll_forever() -> None:
             response = await client.post(f"{base_url}/answerCallbackQuery", json=payload)
             response.raise_for_status()
 
+        async def edit_decision(chat_id: int, message: dict[str, Any], decision: str) -> bool:
+            return await edit_decision_message(client, base_url, chat_id, message, decision)
+
         async def typing(chat_id: int, thread_id: int | None) -> None:
             await client.post(
                 f"{base_url}/sendChatAction",
@@ -731,6 +822,7 @@ async def poll_forever() -> None:
                         send_feedback,
                         answer_callback,
                         send_approval,
+                        edit_decision,
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Telegram update handling failed: %s", type(exc).__name__)
