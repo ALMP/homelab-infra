@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
@@ -46,6 +47,7 @@ class CompletionResult:
     cost: Decimal | None
     total_tokens: int | None
     tool_calls: list[ToolCall] | None = None
+    citations: tuple[str, ...] = ()
 
 
 def _parse_cost(usage: dict[str, Any]) -> Decimal | None:
@@ -109,6 +111,26 @@ def parse_completion(payload: Any, requested_model: str) -> CompletionResult:
     if not isinstance(usage, dict):
         usage = {}
 
+    citations = []
+    annotations = message.get("annotations", [])
+    if isinstance(annotations, list):
+        for annotation in annotations:
+            if isinstance(annotation, dict) and annotation.get("type") == "url_citation":
+                citation = annotation.get("url_citation")
+                if isinstance(citation, dict):
+                    url = citation.get("url")
+                    if isinstance(url, str) and not any(char.isspace() for char in url):
+                        try:
+                            parsed = urlsplit(url)
+                        except ValueError:
+                            continue
+                        if (
+                            parsed.scheme in {"http", "https"}
+                            and parsed.netloc
+                            and url not in citations
+                        ):
+                            citations.append(url)
+
     model = payload.get("model")
     return CompletionResult(
         answer=answer,
@@ -116,6 +138,7 @@ def parse_completion(payload: Any, requested_model: str) -> CompletionResult:
         cost=_parse_cost(usage),
         total_tokens=_parse_tokens(usage),
         tool_calls=tool_calls or None,
+        citations=tuple(citations),
     )
 
 
@@ -154,12 +177,15 @@ def _retry_delay(response: httpx.Response | None, attempt: int) -> float:
     return min(delay, MAX_RETRY_DELAY_SECONDS)
 
 
-async def _post_with_retries(body: dict[str, Any], headers: dict[str, str]) -> httpx.Response:
+async def _post_with_retries(
+    body: dict[str, Any], headers: dict[str, str], max_retries: int | None = None
+) -> httpx.Response:
     """Retries temporary failures (429, 5xx gateway errors, connection errors) with backoff.
 
     Timeouts are not retried because each attempt can already take a long time.
     """
     attempt = 0
+    retry_limit = settings.openrouter_max_retries if max_retries is None else max_retries
     async with httpx.AsyncClient(
         base_url=settings.openrouter_base_url,
         timeout=settings.openrouter_timeout_seconds,
@@ -172,13 +198,10 @@ async def _post_with_retries(body: dict[str, Any], headers: dict[str, str]) -> h
                 raise OpenRouterTimeoutError("OpenRouter request timed out") from exc
             except httpx.HTTPError as exc:
                 logger.warning("OpenRouter request failed: %s", type(exc).__name__)
-                if attempt >= settings.openrouter_max_retries:
+                if attempt >= retry_limit:
                     raise OpenRouterProviderError("Could not reach OpenRouter") from exc
             else:
-                if (
-                    response.status_code not in RETRYABLE_STATUSES
-                    or attempt >= settings.openrouter_max_retries
-                ):
+                if response.status_code not in RETRYABLE_STATUSES or attempt >= retry_limit:
                     return response
                 logger.warning("OpenRouter returned HTTP %s, retrying", response.status_code)
 
@@ -196,18 +219,21 @@ async def create_completion(
     tools: list[dict[str, Any]] | None = None,
     tool_choice: str | dict[str, Any] | None = None,
     parallel_tool_calls: bool | None = None,
+    web_search: bool = False,
 ) -> CompletionResult:
     if not settings.openrouter_api_key:
         raise OpenRouterConfigError("OpenRouter API key is not configured")
 
     selected_model = model or settings.default_ai_model
+    if ":online" in selected_model.lower():
+        raise OpenRouterConfigError("Online model variants bypass web-search approval")
     if messages is None:
         if prompt is None:
             raise OpenRouterProviderError("A prompt or message list is required")
         request_messages = [*(history or []), {"role": "user", "content": prompt}]
     else:
         request_messages = [dict(message) for message in messages]
-    context = build_context_message()
+    context = None if web_search else build_context_message()
     if context:
         if request_messages and request_messages[0].get("role") == "system":
             system_content = request_messages[0].get("content")
@@ -227,10 +253,15 @@ async def create_completion(
         body["temperature"] = temperature
     if max_tokens is not None:
         body["max_tokens"] = max_tokens
+    if web_search:
+        body["plugins"] = [{"id": "web", "engine": "exa", "max_results": 5}]
 
     headers = {"Authorization": f"Bearer {settings.openrouter_api_key}"}
 
-    response = await _post_with_retries(body, headers)
+    if web_search:
+        response = await _post_with_retries(body, headers, max_retries=0)
+    else:
+        response = await _post_with_retries(body, headers)
 
     if response.status_code >= 400:
         logger.warning("OpenRouter returned HTTP %s", response.status_code)

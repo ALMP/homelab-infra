@@ -294,3 +294,98 @@ async def test_model_answer_without_tool_call_is_reported_as_none(monkeypatch):
     outcome = await agent.run_agent("Find Dune", "model/test", [])
 
     assert outcome.tool_executions == []
+
+
+async def test_web_search_requires_plan_and_separate_approval(monkeypatch):
+    calls = []
+
+    async def create_completion(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return CompletionResult(
+                "Find the mod.",
+                "model/test",
+                Decimal("0.1"),
+                10,
+                [ToolCall("web-1", "web_search", {"query": "GTA V bike trainer mod"})],
+            )
+        if kwargs.get("web_search"):
+            return CompletionResult(
+                "GT Bike V",
+                "model/test",
+                Decimal("0.007"),
+                5,
+                citations=("https://example.com/gt-bike",),
+            )
+        return CompletionResult("GT Bike V is a mod.", "model/test", Decimal("0.2"), 8)
+
+    monkeypatch.setattr(agent.mcp_manager, "list_tools", list)
+    monkeypatch.setattr(agent, "create_completion", create_completion)
+    monkeypatch.setattr(agent.settings, "mcp_auto_tools", ["web/search"])
+
+    outcome = await agent.run_agent(
+        "Find a mod", "model/test", [{"role": "user", "content": "private history"}]
+    )
+    assert isinstance(outcome.approval, agent.PendingPlanApproval)
+    store = agent.PendingApprovalStore()
+    plan = store.create((111, None), outcome.approval)
+    outcome = await agent.approve_plan(plan)
+    assert isinstance(outcome.approval, agent.PendingToolApproval)
+    assert len(calls) == 1
+    approval = store.create((111, None), outcome.approval)
+    assert "GTA V bike trainer mod" in agent.approval_prompt(approval)
+    assert "paid" in agent.approval_prompt(approval)
+    outcome = await agent.approve_tool_call(approval)
+
+    assert calls[1]["web_search"] is True
+    assert calls[1]["messages"][1]["content"] == "GTA V bike trainer mod"
+    assert "private history" not in str(calls[1]["messages"])
+    assert "https://example.com/gt-bike" in outcome.completion.answer
+    assert outcome.completion.cost == Decimal("0.307")
+    assert outcome.tool_executions == [agent.ToolExecution("web/search", "returned")]
+
+
+async def test_web_search_without_citations_is_not_presented_as_verified(monkeypatch):
+    async def create_completion(**kwargs):
+        if kwargs.get("web_search"):
+            return CompletionResult("Unverified claim", "model/test", None, 1)
+        return CompletionResult("No verified results.", "model/test", None, 1)
+
+    monkeypatch.setattr(agent, "create_completion", create_completion)
+    state = agent.AgentRunState(
+        prompt="search",
+        model="model/test",
+        messages=[],
+        tools=[],
+        tool_names={},
+        tool_descriptions={},
+    )
+    await agent._execute_tool(
+        state, ToolCall("web-1", "web_search", {"query": "public query"}), "web/search"
+    )
+    assert state.tool_executions == [agent.ToolExecution("web/search", "reported error")]
+    assert "Unverified claim" not in state.messages[-1]["content"]
+
+
+async def test_invalid_web_query_does_not_run_or_request_separate_approval(monkeypatch):
+    async def create_completion(**kwargs):
+        assert not kwargs.get("web_search")
+        return CompletionResult("Could not search.", "model/test", None, 1)
+
+    monkeypatch.setattr(agent, "create_completion", create_completion)
+    state = agent.AgentRunState(
+        prompt="question",
+        model=None,
+        messages=[],
+        tools=[],
+        tool_names={"web_search": "web/search"},
+        tool_descriptions={"web_search": "Web search"},
+        pending_calls=[ToolCall("web-1", "web_search", {"query": ["not text"]})],
+    )
+    request = agent.PlanApprovalRequest(
+        state=state, summary="plan", approval_id="123456abcdef", expires_at=100
+    )
+    outcome = await agent.approve_plan(request)
+    assert outcome.approval is None
+    assert outcome.tool_executions is None
+    assert "Invalid web search query" in state.messages[0]["content"]

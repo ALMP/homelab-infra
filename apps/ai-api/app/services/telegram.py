@@ -28,12 +28,10 @@ from app.services.agent import (
     pending_approvals,
     run_agent,
 )
-from app.services.mcp import mcp_manager
 from app.services.openrouter import (
     OpenRouterConfigError,
     OpenRouterError,
     OpenRouterTimeoutError,
-    create_completion,
 )
 from app.services.rate_limit import completion_limiter
 
@@ -65,6 +63,7 @@ TOOL_FINALIZATION_ERROR_TEXT = (
 
 SendFunc = Callable[[int, str, int | None], Awaitable[None]]
 FeedbackSendFunc = Callable[[int, str, int | None, int], Awaitable[None]]
+ApprovalSendFunc = Callable[[int, str, int | None, str], Awaitable[None]]
 CallbackAnswerFunc = Callable[[str, str | None], Awaitable[None]]
 TypingFunc = Callable[[int, int | None], Awaitable[None]]
 TYPING_REFRESH_SECONDS = 4.0
@@ -273,6 +272,17 @@ def feedback_reply_markup(request_id: int) -> dict[str, Any]:
     }
 
 
+def approval_reply_markup(approval_id: str) -> dict[str, Any]:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "✅ Approve", "callback_data": f"approval:{approval_id}:approve"},
+                {"text": "❌ Cancel", "callback_data": f"approval:{approval_id}:deny"},
+            ]
+        ]
+    }
+
+
 MODEL_PRESETS = [
     "nvidia/nemotron-3-ultra-550b-a55b:free",
     "google/gemma-4-31b-it:free",
@@ -291,7 +301,12 @@ def handle_model_command(argument: str, chat_id: int, thread_id: int | None) -> 
     elif argument:
         if argument.isdigit() and 1 <= int(argument) <= len(MODEL_PRESETS):
             chat_settings.set_model(chat_id, thread_id, MODEL_PRESETS[int(argument) - 1])
-        elif "/" in argument and " " not in argument and len(argument) <= 100:
+        elif (
+            "/" in argument
+            and " " not in argument
+            and len(argument) <= 100
+            and ":online" not in argument.lower()
+        ):
             chat_settings.set_model(chat_id, thread_id, argument)
         else:
             return "Unknown model. Send /model to see the list."
@@ -335,10 +350,23 @@ async def handle_update(
     typing: TypingFunc | None = None,
     send_feedback: FeedbackSendFunc | None = None,
     answer_callback: CallbackAnswerFunc | None = None,
+    send_approval: ApprovalSendFunc | None = None,
 ) -> None:
     callback_query = update.get("callback_query")
     if isinstance(callback_query, dict):
-        await handle_feedback_callback(callback_query, allowed_user_id, answer_callback)
+        data = callback_query.get("data")
+        if isinstance(data, str) and data.startswith("approval:"):
+            await handle_approval_callback(
+                callback_query,
+                allowed_user_id,
+                send,
+                typing,
+                send_feedback,
+                answer_callback,
+                send_approval,
+            )
+        else:
+            await handle_feedback_callback(callback_query, allowed_user_id, answer_callback)
         return
 
     message = update.get("message")
@@ -405,7 +433,7 @@ async def handle_update(
         except OpenRouterError:
             await send(chat_id, TOOL_FINALIZATION_ERROR_TEXT, thread_id)
             return
-        await send_agent_outcome(outcome, chat_id, thread_id, send, send_feedback)
+        await send_agent_outcome(outcome, chat_id, thread_id, send, send_feedback, send_approval)
         return
 
     if command == "/deny" or command.startswith("/deny@"):
@@ -433,11 +461,7 @@ async def handle_update(
         async with keep_typing(typing, chat_id, thread_id):
             history = await asyncio.to_thread(conversation.get_history, chat_id, thread_id)
             model = await asyncio.to_thread(chat_settings.get_model, chat_id, thread_id)
-            if mcp_manager.list_tools():
-                outcome = await run_agent(prompt=text, model=model, history=history)
-            else:
-                result = await create_completion(prompt=text, model=model, history=history)
-                outcome = AgentOutcome(completion=result, prompt=text)
+            outcome = await run_agent(prompt=text, model=model, history=history)
     except OpenRouterTimeoutError:
         await send(chat_id, TIMEOUT_TEXT, thread_id)
         return
@@ -452,7 +476,7 @@ async def handle_update(
         await send(chat_id, ERROR_TEXT, thread_id)
         return
 
-    await send_agent_outcome(outcome, chat_id, thread_id, send, send_feedback)
+    await send_agent_outcome(outcome, chat_id, thread_id, send, send_feedback, send_approval)
 
 
 async def send_agent_outcome(
@@ -461,6 +485,7 @@ async def send_agent_outcome(
     thread_id: int | None,
     send: SendFunc,
     send_feedback: FeedbackSendFunc | None = None,
+    send_approval: ApprovalSendFunc | None = None,
 ) -> None:
     if outcome.approval is not None:
         request = pending_approvals.create((chat_id, thread_id), outcome.approval)
@@ -470,7 +495,10 @@ async def send_agent_outcome(
         text = approval_prompt(request)
         if outcome.tool_executions:
             text += "\n\n" + tool_execution_summary(outcome)
-        await send(chat_id, text, thread_id)
+        if send_approval is None:
+            await send(chat_id, text, thread_id)
+        else:
+            await send_approval(chat_id, text, thread_id, request.approval_id)
         return
 
     result = outcome.completion
@@ -499,6 +527,71 @@ async def send_agent_outcome(
         await send(chat_id, text, thread_id)
     else:
         await send_feedback(chat_id, text, thread_id, request_id)
+
+
+async def handle_approval_callback(
+    callback_query: dict[str, Any],
+    allowed_user_id: int,
+    send: SendFunc,
+    typing: TypingFunc | None,
+    send_feedback: FeedbackSendFunc | None,
+    answer_callback: CallbackAnswerFunc | None,
+    send_approval: ApprovalSendFunc | None,
+) -> None:
+    callback_id = callback_query.get("id")
+    if not isinstance(callback_id, str):
+        return
+    sender = callback_query.get("from")
+    if not isinstance(sender, dict) or sender.get("id") != allowed_user_id:
+        if answer_callback is not None:
+            await answer_callback(callback_id, "Not authorized.")
+        return
+    data = callback_query.get("data")
+    match = (
+        re.fullmatch(r"approval:([0-9a-f]{12}):(approve|deny)", data)
+        if isinstance(data, str)
+        else None
+    )
+    message = callback_query.get("message")
+    if match is None or not isinstance(message, dict):
+        if answer_callback is not None:
+            await answer_callback(callback_id, "Invalid approval button.")
+        return
+    chat = message.get("chat")
+    chat_id = chat.get("id") if isinstance(chat, dict) else None
+    thread_id = message.get("message_thread_id")
+    if not isinstance(chat_id, int) or (thread_id is not None and not isinstance(thread_id, int)):
+        if answer_callback is not None:
+            await answer_callback(callback_id, "Invalid approval button.")
+        return
+    if match.group(2) == "approve":
+        wait = completion_limiter.check("telegram")
+        if wait > 0:
+            if answer_callback is not None:
+                await answer_callback(callback_id, RATE_LIMIT_TEXT.format(seconds=math.ceil(wait)))
+            return
+    request = pending_approvals.take((chat_id, thread_id), match.group(1))
+    if request is None:
+        if answer_callback is not None:
+            await answer_callback(callback_id, NO_PENDING_APPROVAL_TEXT)
+        return
+    if match.group(2) == "deny":
+        if answer_callback is not None:
+            await answer_callback(callback_id, ACTION_CANCELLED_TEXT)
+        await send(chat_id, ACTION_CANCELLED_TEXT, thread_id)
+        return
+    if answer_callback is not None:
+        await answer_callback(callback_id, APPROVAL_ACCEPTED_TEXT)
+    try:
+        async with keep_typing(typing, chat_id, thread_id):
+            if isinstance(request, PlanApprovalRequest):
+                outcome = await approve_plan(request)
+            else:
+                outcome = await approve_tool_call(request)
+    except (AgentFinalizationError, OpenRouterError):
+        await send(chat_id, TOOL_FINALIZATION_ERROR_TEXT, thread_id)
+        return
+    await send_agent_outcome(outcome, chat_id, thread_id, send, send_feedback, send_approval)
 
 
 async def handle_feedback_callback(
@@ -539,7 +632,7 @@ def tool_execution_summary(outcome: AgentOutcome) -> str:
     if not outcome.tool_executions:
         return "MCP tools: none called."
     calls = ", ".join(f"{call.name} ({call.status})" for call in outcome.tool_executions)
-    return f"MCP tools called: {calls}."
+    return f"Tools called: {calls}."
 
 
 async def poll_forever() -> None:
@@ -567,10 +660,11 @@ async def poll_forever() -> None:
                         reply_markup if index == len(parts) - 1 else None,
                     ),
                 }
-                await client.post(
+                response = await client.post(
                     f"{base_url}/sendMessage",
                     json=payload,
                 )
+                response.raise_for_status()
 
         async def send(chat_id: int, text: str, thread_id: int | None) -> None:
             await send_parts(chat_id, text, thread_id)
@@ -588,11 +682,17 @@ async def poll_forever() -> None:
                 feedback_reply_markup(request_id),
             )
 
+        async def send_approval(
+            chat_id: int, text: str, thread_id: int | None, approval_id: str
+        ) -> None:
+            await send_parts(chat_id, text, thread_id, approval_reply_markup(approval_id))
+
         async def answer_callback(callback_query_id: str, text: str | None) -> None:
             payload: dict[str, Any] = {"callback_query_id": callback_query_id}
             if text is not None:
                 payload["text"] = text
-            await client.post(f"{base_url}/answerCallbackQuery", json=payload)
+            response = await client.post(f"{base_url}/answerCallbackQuery", json=payload)
+            response.raise_for_status()
 
         async def typing(chat_id: int, thread_id: int | None) -> None:
             await client.post(
@@ -630,6 +730,7 @@ async def poll_forever() -> None:
                         typing,
                         send_feedback,
                         answer_callback,
+                        send_approval,
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Telegram update handling failed: %s", type(exc).__name__)

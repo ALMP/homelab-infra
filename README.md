@@ -124,7 +124,8 @@ For stdio, set `transport` to `stdio` and provide `command`, optional `args`, an
 command runs inside the `ai-api` container as its unprivileged `app` user, so it must already be installed
 there. Only environment entries explicitly listed in `env` are passed to that subprocess. Use only trusted
 MCP servers and never commit credentials. Before running MCP tools, the agent shows its proposed plan and
-waits for `/approve <id>`; `/deny <id>` cancels it. After plan approval, tools still require their own
+waits for confirmation; use the Telegram buttons or `/approve <id>` and `/deny <id>`. After plan
+approval, tools still require their own
 confirmation unless explicitly allowlisted. Add a tool's fully qualified name to `MCP_AUTO_TOOLS` only after
 verifying that it is read-only, for example `MCP_AUTO_TOOLS='["catalog/search"]'`. After configuring
 servers, restart `ai-api`; inspect
@@ -137,6 +138,14 @@ message. When MCP tools are available, Telegram answers include an application-g
 called, or indicate that none were called. `returned` means the tool returned a response, not that its
 contents or the model's answer were verified. The AI request history stores only tool names and statuses,
 not arguments or results.
+
+For public information, the agent can propose `web/search` via OpenRouter's Exa web plugin. It
+requires a separate approval even after plan approval; the displayed query is sent to OpenRouter and
+Exa. Avoid putting private or sensitive information in search queries. Searches consume credits
+(Exa Auto is $0.007 per request plus model usage at the time of writing); pricing can change.
+Only the query is sent in the search request, not the conversation history. The model receives
+search results as untrusted data and should cite sources. XERJ searches local indexes, not the web.
+To prevent bypassing approval, `:online` model variants cannot be selected.
 
 ### Optional XERJ search
 

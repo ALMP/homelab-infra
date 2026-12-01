@@ -73,6 +73,62 @@ def test_parse_completion_supports_tool_calls():
     assert result.tool_calls == [openrouter.ToolCall("call-1", "mcp_tool_0", {"query": "Dune"})]
 
 
+def test_web_search_sends_only_approved_query_and_extracts_citations(mock_openrouter):
+    install, _ = mock_openrouter
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.read()))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": "Found it.",
+                            "annotations": [
+                                {
+                                    "type": "url_citation",
+                                    "url_citation": {"url": "https://example.com/mod"},
+                                },
+                                {
+                                    "type": "url_citation",
+                                    "url_citation": {"url": "javascript:alert(1)"},
+                                },
+                            ],
+                        }
+                    }
+                ],
+            },
+        )
+
+    install(handler)
+    messages = [{"role": "user", "content": "GTA V bike trainer mod"}]
+    result = asyncio.run(openrouter.create_completion(messages=messages, web_search=True))
+    assert seen[0]["messages"] == messages
+    assert seen[0]["plugins"] == [{"id": "web", "engine": "exa", "max_results": 5}]
+    assert result.citations == ("https://example.com/mod",)
+
+
+def test_web_search_does_not_retry_billable_request(mock_openrouter):
+    install, _ = mock_openrouter
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(503)
+
+    install(handler)
+    with pytest.raises(openrouter.OpenRouterProviderError):
+        asyncio.run(openrouter.create_completion(prompt="query", web_search=True))
+    assert len(seen) == 1
+
+
+def test_online_model_variant_cannot_bypass_search_approval(mock_openrouter):
+    with pytest.raises(openrouter.OpenRouterConfigError):
+        asyncio.run(openrouter.create_completion(prompt="query", model="model/test:online"))
+
+
 def test_parse_completion_rejects_invalid_tool_arguments():
     with pytest.raises(openrouter.OpenRouterProviderError, match="invalid tool calls"):
         openrouter.parse_completion(
